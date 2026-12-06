@@ -399,7 +399,7 @@
   height: 20px;
 }
 .daily-date input {
-  font-size: 16px;
+  font-size: 1rem;
 }
 /* All menu views share one viewport shell and a stable view-switch anchor. */
 .menu-page--daily .daily-columns {

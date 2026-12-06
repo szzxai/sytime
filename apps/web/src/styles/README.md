@@ -4,9 +4,12 @@ Wiki reading surface
 `wiki-material.css` is generated from Material for MkDocs **9.8.1**, the version
 served by the reference site. Its MIT license is retained alongside the file.
 The generator scopes reading, navigation, code and palette rules to
-`.wiki-material`. It preserves upstream selectors and transitions; `rem` values
-use `--wiki-unit` so the host header and footer retain their own root font size.
-The unit follows upstream's 20 / 22 / 24px viewport breakpoints.
+`.wiki-material`. It preserves upstream selectors and transitions; upstream
+`rem` values are rewritten as `calc(var(--wiki-unit) * N)` with a rem-based
+`--wiki-unit`, so the reading surface scales with the host root font size (the
+browser's font-size setting) instead of being anchored to a fixed pixel size.
+The unit tracks upstream's 20 / 22 / 24px viewport breakpoints as
+1.25 / 1.375 / 1.5rem.
 
 `wiki-material-reset.css` restores the upstream browser defaults which the
 host site's reset overrides. `WikiPage.css` contains application integration
