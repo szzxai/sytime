@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import clipping from 'polygon-clipping';
@@ -30,7 +31,6 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'campus-survey-'));
 for (const f of ['server.js', 'data.json']) fs.copyFileSync(path.join(root, f), path.join(temp, f));
 for (const d of ['apps', 'packages', 'data'])
   fs.cpSync(path.join(root, d), path.join(temp, d), { recursive: true });
-fs.symlinkSync(path.join(root, 'apps/web/dist'), path.join(temp, 'public'), 'junction');
 const server = spawn(process.execPath, [path.join(temp, 'server.js')], {
   cwd: temp,
   env: {
@@ -655,6 +655,61 @@ try {
         (await page.locator('.maplibregl-canvas').count()) === 1,
       );
     }
+    const search = page.getByRole('searchbox', { name: '搜索校园地点' });
+    await search.fill('三元楼');
+    await search.press('Enter');
+    const indoorButton = page.getByRole('button', { name: '室内地图' });
+    await indoorButton.click();
+    const indoor = page.getByRole('dialog', { name: '三元楼室内地图' });
+    const activeFloor = () => indoor.getByRole('tab', { selected: true }).textContent();
+    check('indoor map opens on 1F', (await activeFloor()) === '1F');
+    await indoor.getByRole('tab', { name: '1F' }).press('ArrowRight');
+    check('floor tab arrow selects 3F', (await activeFloor()) === '3F');
+    await page.keyboard.press('4');
+    check('number key selects the named floor', (await activeFloor()) === '4F');
+    await page.keyboard.press('3');
+    check('3 opens 3F', (await activeFloor()) === '3F');
+    check(
+      'indoor map uses the site theme',
+      (await indoor
+        .locator('.indoor-map-stage')
+        .evaluate((el) => getComputedStyle(el).backgroundColor)) ===
+        (theme === 'dark' ? 'rgb(39, 39, 42)' : 'rgb(250, 250, 250)'),
+    );
+    const indoorStage = indoor.locator('.indoor-map-stage');
+    const stageBounds = await indoorStage.boundingBox();
+    const visibleOutline = indoor.locator('.indoor-map-outline');
+    const fittedOutline = await visibleOutline.boundingBox();
+    await indoor.getByRole('button', { name: '放大', exact: true }).click({ clickCount: 2 });
+    check(
+      'indoor zoom enlarges the floor plan',
+      (await visibleOutline.boundingBox()).width > fittedOutline.width,
+    );
+    for (let i = 0; i < 3; i++) {
+      const y = stageBounds.y + stageBounds.height / 2;
+      await page.mouse.move(stageBounds.x + stageBounds.width - 5, y);
+      await page.mouse.down();
+      await page.mouse.move(stageBounds.x + 5, y);
+      await page.mouse.up();
+    }
+    await indoor.getByRole('tab', { name: '4F' }).click();
+    const draggedOutline = await visibleOutline.boundingBox();
+    check(
+      'dragging and changing floors leaves the map in view',
+      draggedOutline.x + draggedOutline.width > stageBounds.x &&
+        draggedOutline.x < stageBounds.x + stageBounds.width,
+    );
+    await indoor.getByRole('button', { name: '重置视图' }).click();
+    check(
+      'reset restores the fit',
+      await indoor.getByRole('button', { name: '缩小', exact: true }).isDisabled(),
+    );
+    await page.keyboard.press('Escape');
+    await indoor.waitFor({ state: 'hidden' });
+    check(
+      'closing indoor map restores focus',
+      await indoorButton.evaluate((el) => el === document.activeElement),
+    );
     await page.setViewportSize({ width: width < 700 ? 700 : 600, height });
     await page.waitForTimeout(100);
     check(
@@ -670,9 +725,19 @@ try {
   errors.push({ fatal: e.stack, log: log.slice(-1500) });
 } finally {
   if (browser) await browser.close();
-  server.kill();
+  if (server.exitCode === null && server.signalCode === null) {
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  }
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ checks, errors }, null, 2));
-  fs.rmSync(temp, { recursive: true, force: true });
+  const resolvedTemp = fs.realpathSync(temp);
+  if (
+    path.dirname(resolvedTemp) !== fs.realpathSync(os.tmpdir()) ||
+    !path.basename(resolvedTemp).startsWith('campus-survey-')
+  )
+    throw new Error('Unexpected campus survey test directory');
+  fs.rmSync(resolvedTemp, { recursive: true, force: true, maxRetries: 4 });
 }
 if (errors.length) {
   console.error(JSON.stringify(errors, null, 2));

@@ -6,6 +6,7 @@ import type { CampusTheme } from '../maps/campus/style';
 import { campusPlaces, campusSources, type Place } from '../maps/campus/catalog';
 import { footprints, boundaryFor } from '../maps/campus/survey';
 import { detailReadings } from '../maps/campus/detail-readings';
+import { SanyuanIndoorMap } from '../maps/campus/indoor/SanyuanIndoorMap';
 import '../../public/css/campus-sidebar.css';
 import './CampusScene.css';
 const categories: Record<string, string> = {
@@ -57,6 +58,7 @@ export function MapPage() {
     origin = useRef<HTMLElement | null>(null),
     detail = useRef<HTMLHeadingElement>(null);
   const [mapMode, setMapMode] = useState<CampusMode>('2.5d');
+  const [indoorOpen, setIndoorOpen] = useState(false);
   const modeRef = useRef<CampusMode>('2.5d');
   const themeRef = useRef<CampusTheme>(resolvedTheme);
   themeRef.current = resolvedTheme;
@@ -444,9 +446,20 @@ export function MapPage() {
             >
               定位此处 <span aria-hidden="true">↗</span>
             </button>
+            {selected.id === 'sanyuan' && (
+              <button
+                type="button"
+                className="survey-refocus"
+                aria-haspopup="dialog"
+                onClick={() => setIndoorOpen(true)}
+              >
+                室内地图
+              </button>
+            )}
           </article>
         )}
       </section>
+      {indoorOpen && <SanyuanIndoorMap onClose={() => setIndoorOpen(false)} />}
     </main>
   );
 }

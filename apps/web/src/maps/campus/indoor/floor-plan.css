@@ -1,0 +1,115 @@
+.dialog.indoor-map {
+  height: min(50rem, 90dvh);
+  max-height: calc(100dvh - 1rem);
+}
+
+.indoor-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+}
+
+.indoor-map-floors,
+.indoor-map-zoom {
+  display: flex;
+  gap: var(--sp-1);
+}
+
+.indoor-map-toolbar .btn {
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+}
+
+.indoor-map-floors [aria-selected='true'] {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.indoor-map-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  background: var(--surface-2);
+}
+
+.indoor-map-stage:active {
+  cursor: grabbing;
+}
+
+.indoor-map-panel:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.indoor-map-svg {
+  display: block;
+  width: min(100cqw, 100cqh * 42.92 / 94.45);
+}
+
+.indoor-map-outline,
+.indoor-map-room,
+.indoor-map-corridor {
+  stroke: var(--ink-3);
+  stroke-width: 0.11;
+  stroke-linejoin: round;
+}
+
+.indoor-map-outline {
+  fill: var(--surface);
+  stroke-width: 0.23;
+}
+
+.indoor-map-corridor {
+  fill: var(--line);
+}
+
+.indoor-map-room {
+  fill: var(--surface);
+}
+
+.indoor-map-room[data-kind='stair'],
+.indoor-map-room[data-kind='toilet'] {
+  fill: var(--primary-100);
+}
+
+.indoor-map-room[data-kind='classroom'],
+.indoor-map-room[data-kind='office'],
+.indoor-map-room[data-kind='hall'] {
+  fill: var(--primary-50);
+}
+
+.indoor-map-room:hover {
+  stroke: var(--primary);
+  stroke-width: 0.18;
+}
+
+.indoor-map-labels {
+  fill: var(--ink);
+  stroke: var(--surface);
+  stroke-width: 0.2;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  pointer-events: none;
+}
+
+.indoor-map-north {
+  fill: var(--ink);
+  font-size: 1.25px;
+  font-weight: 600;
+}
+
+.indoor-map-note {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
