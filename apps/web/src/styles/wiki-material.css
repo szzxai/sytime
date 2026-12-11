@@ -357,7 +357,7 @@
   margin-bottom: 1.5em;
 }
 .wiki-material .md-typeset img,
-.wiki-material .md-typeset svg,
+.wiki-material .md-typeset svg:not(.icon),
 .wiki-material .md-typeset video {
   max-width: 100%;
   height: auto;

@@ -31,7 +31,7 @@ export function createAuth(db: DatabaseClient, secret: string) {
         }) as jwt.JwtPayload;
         const account = db.$client
           .prepare(
-            `SELECT u.id,u.real_name,u.username,u.nickname,u.role,u.status,u.session_version,u.sso_subject FROM users u JOIN account_sessions s ON s.user_id=u.id WHERE s.id=? AND s.expires_at>unixepoch() AND s.version=u.session_version`,
+            `SELECT u.id,u.real_name,u.username,u.nickname,u.role,u.status,u.session_version,u.sso_subject,u.last_visit_at FROM users u JOIN account_sessions s ON s.user_id=u.id WHERE s.id=? AND s.expires_at>unixepoch() AND s.version=u.session_version`,
           )
           .get(payload.sid) as
           | {
@@ -43,6 +43,7 @@ export function createAuth(db: DatabaseClient, secret: string) {
               status: string;
               session_version: number;
               sso_subject: string | null;
+              last_visit_at: number | null;
             }
           | undefined;
         if (
@@ -50,7 +51,7 @@ export function createAuth(db: DatabaseClient, secret: string) {
           account.id === payload.id &&
           Object.hasOwn(roleWeights, account.role) &&
           account.role !== 'guest'
-        )
+        ) {
           user = {
             id: account.id,
             role: account.role,
@@ -60,6 +61,19 @@ export function createAuth(db: DatabaseClient, secret: string) {
             session_id: payload.sid,
             auth_source: account.sso_subject ? 'sso' : 'local',
           };
+          const nowSec = Math.floor(Date.now() / 1000);
+          if (account.last_visit_at == null || nowSec - account.last_visit_at >= 60) {
+            try {
+              db.$client
+                .prepare(
+                  'UPDATE users SET last_visit_at = CASE WHEN last_visit_at IS NULL OR last_visit_at < ? THEN ? ELSE last_visit_at END WHERE id = ?',
+                )
+                .run(nowSec, nowSec, account.id);
+            } catch {
+              /* Never block authentication on last-visit timestamp writes. */
+            }
+          }
+        }
       } catch {
         /* Invalid, expired, or revoked sessions are anonymous. */
       }

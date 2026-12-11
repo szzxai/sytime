@@ -3,19 +3,27 @@ import { useEffect, useRef, useState } from 'react';
 import { useMapLinks } from './MapLinks';
 import { ShopsMap } from '../maps/shops';
 export interface ShopMeta {
-  types: { all: string[]; preset?: string[] };
+  types: { all: string[]; preset?: string[]; presets?: string[] };
   can_create: boolean;
   can_interact: boolean;
+  poi_search_configured?: boolean;
   create_min_role: string;
   area: { name: string; text: string };
   map: {
     key_configured: boolean;
     static_map_configured: boolean;
+    poi_search_configured?: boolean;
     js_key: string;
     security_code: string;
     center: { lat: number; lng: number; zoom: number };
     area: { name: string; polygon: number[][] };
-    anchors: { key: string; configured: boolean; lat: number; lng: number }[];
+    anchors: {
+      key: string;
+      name?: string;
+      configured: boolean;
+      lat: number | null;
+      lng: number | null;
+    }[];
   };
 }
 export function ShopMap({
@@ -49,6 +57,7 @@ export function ShopMap({
           ? { lat: currentShops[0].lat, lng: currentShops[0].lng, zoom: 17 }
           : meta.map.center,
       area: detail ? null : meta.map.area,
+      anchors: meta.map.anchors,
       shops: currentShops,
       detail,
     });
@@ -56,13 +65,23 @@ export function ShopMap({
       try {
         let result;
         let currentShops = initialShops.current;
-        if (meta!.map.static_map_configured) {
+        if (meta!.map.key_configured) {
+          try {
+            await ShopsMap.load(meta!.map.js_key, meta!.map.security_code);
+            if (!active) return;
+            currentShops = initialShops.current;
+            result = ShopsMap.render(host.current, makeConfig(currentShops));
+          } catch {
+            if (!active) return;
+            if (meta!.map.static_map_configured) {
+              currentShops = initialShops.current;
+              result = ShopsMap.renderStatic(host.current, makeConfig(currentShops));
+            } else {
+              throw new Error('amap-load-failed');
+            }
+          }
+        } else if (meta!.map.static_map_configured) {
           result = ShopsMap.renderStatic(host.current, makeConfig(currentShops));
-        } else if (meta!.map.key_configured) {
-          await ShopsMap.load(meta!.map.js_key, meta!.map.security_code);
-          if (!active) return;
-          currentShops = initialShops.current;
-          result = ShopsMap.render(host.current, makeConfig(currentShops));
         } else {
           setNotice('高德地图暂未配置，可在下方列表浏览店铺。');
           return;
@@ -79,6 +98,7 @@ export function ShopMap({
             ShopsMap.update(instance.current, initialShops.current, {
               center: meta!.map.center,
               area: detail ? null : meta!.map.area,
+              anchors: meta!.map.anchors,
               detail,
             });
             renderedShops.current = initialShops.current;
@@ -102,6 +122,7 @@ export function ShopMap({
     ShopsMap.update(instance.current, shops, {
       center: meta.map.center,
       area: detail ? null : meta.map.area,
+      anchors: meta.map.anchors,
       detail,
     });
   }, [shops, meta, detail]);

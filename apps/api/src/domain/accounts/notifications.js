@@ -85,6 +85,9 @@ function messageTarget(db, message, viewer) {
     )
       return { url: `/ticket?id=${ticket.id}` };
   }
+  if (message.target_kind === 'shop_report' && ['admin', 'operator'].includes(viewer.role)) {
+    return { url: '/admin#content' };
+  }
   return null;
 }
 module.exports = { settleNotifications, syncHandledNotifications, submissionTarget, messageTarget };

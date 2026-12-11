@@ -6,7 +6,7 @@ const { fixture, PASSWORD } = require('./helpers/accounts-fixture.cjs');
 const analyticsStore = require('../apps/api/src/domain/analytics/store.js');
 const seedAccount = require('./helpers/seed-account.cjs');
 
-test('统计分析权限、数据统计与用户首次/最后登录时间', async (t) => {
+test('统计分析权限、数据统计与用户首次登录/最后访问时间', async (t) => {
   const f = await fixture(t);
   const { api, db, account } = f;
 
@@ -37,45 +37,65 @@ test('统计分析权限、数据统计与用户首次/最后登录时间', asyn
     assert.equal(bad.status, 422);
   });
 
-  await t.test('用户管理返回首次登录与最后登录时间，再次登录仅推进最后登录时间', async () => {
-    const listBefore = await api('/api/admin/users?search=never_logged_in', {
-      token: operator.token,
-    });
-    assert.equal(listBefore.status, 200);
-    const untouched = listBefore.data.users.find((u) => u.id === neverLoggedIn.id);
-    assert.ok(untouched);
-    assert.equal(untouched.first_login_at, null);
-    assert.equal(untouched.last_login_at, null);
+  await t.test(
+    '用户管理返回首次登录与最后访问时间，登录和已登录访问都会推进最后访问时间',
+    async () => {
+      const listBefore = await api('/api/admin/users?search=never_logged_in', {
+        token: operator.token,
+      });
+      assert.equal(listBefore.status, 200);
+      const untouched = listBefore.data.users.find((u) => u.id === neverLoggedIn.id);
+      assert.ok(untouched);
+      assert.equal(untouched.first_login_at, null);
+      assert.equal(untouched.last_login_at, null);
+      assert.equal(untouched.last_visit_at, null);
 
-    // Backdate ana_user's first_login_at / last_login_at and re-login
-    const earlier = Math.floor(Date.now() / 1000) - 7200;
-    query(db, 'UPDATE users SET first_login_at=?, last_login_at=? WHERE id=?').run(
-      earlier,
-      earlier,
-      user.id,
-    );
+      // Backdate ana_user's timestamps and verify authenticated API access advances last_visit_at
+      const earlier = Math.floor(Date.now() / 1000) - 7200;
+      query(
+        db,
+        'UPDATE users SET first_login_at=?, last_login_at=?, last_visit_at=? WHERE id=?',
+      ).run(earlier, earlier, earlier, user.id);
 
-    const relogin = await api('/api/login', {
-      method: 'POST',
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-      },
-      body: { username: user.username, password: PASSWORD },
-    });
-    assert.equal(relogin.status, 200);
+      const profileVisit = await api('/api/user/profile', { token: user.token });
+      assert.equal(profileVisit.status, 200);
 
-    const detail = await api(`/api/admin/users/${user.id}`, { token: admin.token });
-    assert.equal(detail.status, 200);
-    assert.equal(detail.data.user.first_login_at, earlier);
-    assert.ok(detail.data.user.last_login_at >= earlier + 7000);
+      const afterVisit = await api(`/api/admin/users/${user.id}`, { token: admin.token });
+      assert.equal(afterVisit.status, 200);
+      assert.equal(afterVisit.data.user.first_login_at, earlier);
+      assert.equal(afterVisit.data.user.last_login_at, earlier);
+      assert.ok(afterVisit.data.user.last_visit_at >= earlier + 7000);
 
-    const listed = await api(`/api/admin/users?search=${user.username}`, { token: admin.token });
-    assert.equal(listed.status, 200);
-    const listedUser = listed.data.users.find((u) => u.id === user.id);
-    assert.equal(listedUser.first_login_at, earlier);
-    assert.equal(listedUser.last_login_at, detail.data.user.last_login_at);
-  });
+      // Backdate again and verify re-login advances both last_login_at and last_visit_at
+      query(
+        db,
+        'UPDATE users SET first_login_at=?, last_login_at=?, last_visit_at=? WHERE id=?',
+      ).run(earlier, earlier, earlier, user.id);
+
+      const relogin = await api('/api/login', {
+        method: 'POST',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+        },
+        body: { username: user.username, password: PASSWORD },
+      });
+      assert.equal(relogin.status, 200);
+
+      const detail = await api(`/api/admin/users/${user.id}`, { token: admin.token });
+      assert.equal(detail.status, 200);
+      assert.equal(detail.data.user.first_login_at, earlier);
+      assert.ok(detail.data.user.last_login_at >= earlier + 7000);
+      assert.ok(detail.data.user.last_visit_at >= earlier + 7000);
+
+      const listed = await api(`/api/admin/users?search=${user.username}`, { token: admin.token });
+      assert.equal(listed.status, 200);
+      const listedUser = listed.data.users.find((u) => u.id === user.id);
+      assert.equal(listedUser.first_login_at, earlier);
+      assert.equal(listedUser.last_login_at, detail.data.user.last_login_at);
+      assert.equal(listedUser.last_visit_at, detail.data.user.last_visit_at);
+    },
+  );
 
   await t.test('UA 解析准确识别桌面、移动端、微信内置、原生客户端与爬虫', () => {
     assert.deepEqual(

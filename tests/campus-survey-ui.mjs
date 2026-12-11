@@ -1046,6 +1046,93 @@ try {
   });
   check('animated camera settles flat and preserves the selected floor', true);
   await animated.close();
+  // Odd / compact / square / short landscape viewport layout collision checks
+  const oddViewports = [
+    [450, 620, 'square-scene-450'],
+    [360, 560, 'compact-short-360'],
+    [760, 520, 'narrow-desktop-760'],
+    [900, 440, 'short-landscape-900'],
+  ];
+  for (const [vw, vh, tag] of oddViewports) {
+    const ctx = await browser.newContext({
+      viewport: { width: vw, height: vh },
+      reducedMotion: 'reduce',
+    });
+    const oddPage = await ctx.newPage();
+    oddPage.on('pageerror', (e) => errors.push({ tag, error: e.message }));
+    await oddPage.goto('http://127.0.0.1:4348/map.html');
+    await oddPage.waitForSelector('body[data-campus-ready="true"]');
+    if (vw > 700) {
+      await oddPage.locator('[data-place="sanyuan"]').click();
+    } else {
+      await oddPage.getByRole('searchbox', { name: '搜索校园地点' }).fill('三元楼');
+      await oddPage.getByRole('searchbox', { name: '搜索校园地点' }).press('Enter');
+    }
+    await oddPage.getByRole('group', { name: '楼层切换' }).waitFor();
+    await oddPage.waitForTimeout(100);
+    const layoutReport = await oddPage.evaluate(() => {
+      const scene = document.querySelector('.survey-scene').getBoundingClientRect();
+      const selectors = [
+        '.survey-mode',
+        '.survey-tools',
+        '.survey-floor-rail',
+        '.survey-inspector',
+        '.survey-indoor-status',
+      ];
+      const boxes = Object.fromEntries(
+        selectors.map((sel) => {
+          const el = document.querySelector(sel);
+          const r = el.getBoundingClientRect();
+          return [sel, { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom }];
+        }),
+      );
+      const overlaps = [];
+      for (let i = 0; i < selectors.length; i++) {
+        for (let j = i + 1; j < selectors.length; j++) {
+          const a = boxes[selectors[i]];
+          const b = boxes[selectors[j]];
+          const hit = a.x < b.right - 1 && a.right > b.x + 1 && a.y < b.bottom - 1 && a.bottom > b.y + 1;
+          if (hit) overlaps.push([selectors[i], selectors[j], a, b]);
+        }
+      }
+      const inspector = document.querySelector('.survey-inspector');
+      const inspRect = inspector.getBoundingClientRect();
+      const inspectorClipped =
+        getComputedStyle(inspector).overflowY !== 'visible' &&
+        inspRect.top >= scene.top - 1 &&
+        inspRect.bottom <= scene.bottom + 1 &&
+        inspRect.left >= scene.left - 1 &&
+        inspRect.right <= scene.right + 1;
+      const legend = document.querySelector('.survey-legend');
+      const legendVisible = getComputedStyle(legend).display !== 'none';
+      const legendBox = legend.getBoundingClientRect();
+      const legendOverlapsInspector =
+        legendVisible &&
+        legendBox.x < inspRect.right - 1 &&
+        legendBox.right > inspRect.x + 1 &&
+        legendBox.y < inspRect.bottom - 1 &&
+        legendBox.bottom > inspRect.y + 1;
+      return {
+        scene: { w: scene.width, h: scene.height },
+        overlaps,
+        inspectorClipped,
+        legendOverlapsInspector,
+      };
+    });
+    if (tag === 'square-scene-450' || tag === 'narrow-desktop-760') {
+      await oddPage.screenshot({ path: path.join(output, `${tag}.png`) });
+    }
+    check(
+      `${tag} (${Math.round(layoutReport.scene.w)}x${Math.round(layoutReport.scene.h)}) has zero control overlaps`,
+      layoutReport.overlaps.length === 0 || (errors.push({ tag, layoutReport }), false),
+    );
+    check(
+      `${tag} inspector stays cleanly inside scene without overflowing onto legend`,
+      (layoutReport.inspectorClipped && !layoutReport.legendOverlapsInspector) ||
+        (errors.push({ tag, layoutReport }), false),
+    );
+    await ctx.close();
+  }
   check('no browser runtime errors', errors.length === 0);
 } catch (e) {
   errors.push({ fatal: e.stack, log: log.slice(-1500) });

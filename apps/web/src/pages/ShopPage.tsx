@@ -1,5 +1,11 @@
 import { SiteLink } from '../components/SiteLink';
-import type { Review, Shop } from '@sytime/shared';
+import {
+  shopReportReasonLabels,
+  shopStatusLabels,
+  type Review,
+  type Shop,
+  type ShopReportReason,
+} from '@sytime/shared';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Fragment, useState } from 'react';
 import { CollectButton } from '../components/Collections';
@@ -7,8 +13,10 @@ import { Picture, Upload } from '../components/Media';
 import { ShopMap, shopHue, type ShopMeta } from '../components/ShopMap';
 import {
   Confirm,
+  Dialog,
   Empty,
   ErrorState,
+  Field,
   Icon,
   Loading,
   Submit,
@@ -30,6 +38,9 @@ export function ShopPage() {
     ),
   );
   const [confirm, setConfirm] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<ShopReportReason>('closed');
+  const [reportNote, setReportNote] = useState('');
   const query = useQuery({
     ...endpoint<{ shop: Shop; can_interact: boolean }>(`/api/shops/${id}`),
     enabled: !!id,
@@ -82,6 +93,20 @@ export function ShopPage() {
     },
     onError: (e) => toast(e.message, 'error'),
   });
+  const report = useMutation({
+    mutationFn: () =>
+      api<{ message?: string }>(`/api/shops/${id}/report`, {
+        method: 'POST',
+        body: { reason_type: reportReason, note: reportNote },
+      }),
+    onSuccess: (res) => {
+      toast(res?.message || '已提交状态反馈，感谢提醒');
+      setReportOpen(false);
+      setReportNote('');
+      refresh();
+    },
+    onError: (e) => toast(e.message, 'error'),
+  });
   function setMode(mode: string) {
     setLayout(mode);
     localStorage.setItem('shopLayout', mode);
@@ -125,6 +150,20 @@ export function ShopPage() {
           shop && (
             <>
               <article className="card shop-hero">
+                {shop.status && shop.status !== 'active' && (
+                  <div
+                    className={`shop-status-banner shop-status-banner--${shop.status}`}
+                    role="status"
+                  >
+                    <strong>{shopStatusLabels[shop.status]}</strong>
+                    <span>
+                      {shop.status_note ||
+                        (shop.status === 'closed'
+                          ? '该店铺已确认停业，历史评价与收藏记录保留查阅。'
+                          : '该店铺被标记为疑似停业或搬迁，前往前建议先核实营业情况。')}
+                    </span>
+                  </div>
+                )}
                 <div className="row row--between row--top">
                   <div className="grow">
                     <div className="row row--sm u-mb-2">
@@ -174,13 +213,15 @@ export function ShopPage() {
                       距苏州中学本部 · 步行 {shop.campus_walk_min} 分钟
                     </span>
                   </div>
-                  <div className="stat-block">
-                    <span className="stat-block__num">{distance(shop.metro_distance_m)}</span>
-                    <span className="stat-block__label">
-                      <Icon name="compass" />距 {shop.metro_station} {shop.metro_exit} 步行{' '}
-                      {shop.metro_walk_min} 分钟
-                    </span>
-                  </div>
+                  {shop.metro_station && (
+                    <div className="stat-block">
+                      <span className="stat-block__num">{distance(shop.metro_distance_m)}</span>
+                      <span className="stat-block__label">
+                        <Icon name="compass" />距 {shop.metro_station} {shop.metro_exit} 步行{' '}
+                        {shop.metro_walk_min} 分钟
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div className="shop-detail__engagement" id="detailEngagementStats">
                   <span>
@@ -220,6 +261,16 @@ export function ShopPage() {
                     >
                       大众点评
                     </SiteLink>
+                  )}
+                  {query.data?.can_interact && (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      id="reportShopStatus"
+                      onClick={() => setReportOpen(true)}
+                    >
+                      反馈状态 / 纠错
+                    </button>
                   )}
                 </div>
                 <p className="u-muted u-fs-xs u-mt-2">
@@ -403,6 +454,58 @@ export function ShopPage() {
           onClose={() => setConfirm(false)}
           onConfirm={() => remove.mutate()}
         />
+      )}
+      {reportOpen && shop && (
+        <Dialog title="反馈店铺状态 / 纠错" onClose={() => setReportOpen(false)}>
+          <form
+            className="form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              report.mutate();
+            }}
+          >
+            <p className="u-muted u-fs-sm">
+              如果「{shop.name}
+              」已经停业、搬迁或信息有误，欢迎反馈，多人反馈闭店将自动标为疑似停业提醒同学。
+            </p>
+            <fieldset className="shop-report-choices">
+              <legend className="field__label">问题类型</legend>
+              <div className="chips" role="radiogroup" aria-label="状态反馈类型">
+                {(Object.entries(shopReportReasonLabels) as [ShopReportReason, string][]).map(
+                  ([key, label]) => (
+                    <label className="chip" key={key}>
+                      <input
+                        className="chip__input"
+                        type="radio"
+                        name="reportReason"
+                        value={key}
+                        checked={reportReason === key}
+                        onChange={() => setReportReason(key)}
+                      />
+                      <span className="chip__face">{label}</span>
+                    </label>
+                  ),
+                )}
+              </div>
+            </fieldset>
+            <Field label="补充说明（选填，200 字以内）">
+              <textarea
+                className="textarea"
+                rows={3}
+                maxLength={200}
+                value={reportNote}
+                onChange={(e) => setReportNote(e.target.value)}
+                placeholder="例如：上周路过已经换招牌了 / 搬到十全街东段了"
+              />
+            </Field>
+            <div className="row row--end row--sm">
+              <button type="button" className="btn" onClick={() => setReportOpen(false)}>
+                取消
+              </button>
+              <Submit pending={report.isPending}>提交反馈</Submit>
+            </div>
+          </form>
+        </Dialog>
       )}
     </main>
   );

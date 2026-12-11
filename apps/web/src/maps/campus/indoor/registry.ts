@@ -14,6 +14,7 @@ const plans = new Map<string, BuildingIndoorPlan>(
   ([sanyuan] as unknown as BuildingIndoorPlan[]).map((plan) => [plan.placeId, plan]),
 );
 
+export const indoorPlans: readonly BuildingIndoorPlan[] = [...plans.values()];
 export const getIndoorPlan = (placeId: string) => plans.get(placeId);
 export const hasIndoorPlan = (placeId: string) => plans.has(placeId);
 export const lowestFloor = (plan: BuildingIndoorPlan) =>

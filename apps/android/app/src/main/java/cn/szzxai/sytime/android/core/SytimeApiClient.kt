@@ -8,7 +8,11 @@ import android.graphics.Color
 import android.net.Uri
 import android.util.Base64
 import android.util.LruCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -18,8 +22,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -165,6 +172,162 @@ class SytimeApiClient(
         imageCache.evictAll()
     }
 
+    data class DownloadedFile(
+        val file: File,
+        val sizeBytes: Long,
+        val sha256: String,
+    )
+
+    suspend fun downloadFile(
+        path: String,
+        destination: File,
+        expectedSha256: String? = null,
+        maxBytes: Long = MAX_DOWNLOAD_BYTES,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): DownloadedFile = withContext(Dispatchers.IO) {
+        val initialUrl = resolveUrl(path)
+        val downloadClient = httpClient.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        var currentRequest = Request.Builder()
+            .url(initialUrl)
+            .get()
+            .build()
+        var redirects = 0
+
+        val parentDir = destination.parentFile
+        if (parentDir != null && !parentDir.exists()) {
+            parentDir.mkdirs()
+        }
+        val partFile = File(parentDir, "${destination.name}.part")
+        if (partFile.exists()) {
+            partFile.delete()
+        }
+
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val call = downloadClient.newCall(currentRequest)
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) call.cancel()
+                }
+                val response = try {
+                    call.execute()
+                } catch (e: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    throw ApiError(0, JsonValue.ofStrings(mapOf("error" to "下载失败，请检查网络连接后重试")))
+                }
+                try {
+                    response.use { res ->
+                        if (res.code in setOf(301, 302, 303, 307, 308) && redirects < 3) {
+                            val location = res.header("Location")
+                            val nextUrl = location?.let { currentRequest.url.resolve(it) }
+                            if (
+                                nextUrl != null &&
+                                nextUrl.scheme == currentRequest.url.scheme &&
+                                nextUrl.host == currentRequest.url.host &&
+                                nextUrl.port == currentRequest.url.port
+                            ) {
+                                redirects++
+                                currentRequest = currentRequest.newBuilder().url(nextUrl).build()
+                                return@use
+                            }
+                            throw ApiError(502, JsonValue.ofStrings(mapOf("error" to "拒绝跨站下载重定向，请检查服务器地址")))
+                        }
+
+                        if (res.code !in 200..299) {
+                            throw ApiError(
+                                res.code,
+                                JsonValue.ofStrings(mapOf("error" to "安装包下载失败（HTTP ${res.code}）")),
+                            )
+                        }
+
+                        val body = res.body
+                            ?: throw ApiError(502, JsonValue.ofStrings(mapOf("error" to "服务器未返回安装包内容")))
+                        val totalBytes = body.contentLength()
+                        if (totalBytes > maxBytes) {
+                            throw ApiError(413, JsonValue.ofStrings(mapOf("error" to "安装包体积超出允许上限")))
+                        }
+
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val buffer = ByteArray(16 * 1024)
+                        var bytesRead = 0L
+                        var lastReportedBytes = 0L
+                        var lastReportedAt = 0L
+
+                        onProgress(0L, totalBytes)
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile).use { output ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = try {
+                                        input.read(buffer)
+                                    } catch (e: IOException) {
+                                        currentCoroutineContext().ensureActive()
+                                        throw ApiError(0, JsonValue.ofStrings(mapOf("error" to "下载中断，请检查网络后重试")))
+                                    }
+                                    if (read == -1) break
+                                    bytesRead += read
+                                    if (bytesRead > maxBytes) {
+                                        throw ApiError(413, JsonValue.ofStrings(mapOf("error" to "安装包体积超出允许上限")))
+                                    }
+                                    output.write(buffer, 0, read)
+                                    digest.update(buffer, 0, read)
+
+                                    val now = System.currentTimeMillis()
+                                    if (bytesRead - lastReportedBytes >= 64 * 1024 || now - lastReportedAt >= 80L) {
+                                        lastReportedBytes = bytesRead
+                                        lastReportedAt = now
+                                        onProgress(bytesRead, totalBytes)
+                                    }
+                                }
+                                output.fd.sync()
+                            }
+                        }
+
+                        if (bytesRead <= 0L) {
+                            throw ApiError(502, JsonValue.ofStrings(mapOf("error" to "下载的安装包为空，请重试")))
+                        }
+                        if (totalBytes > 0L && bytesRead != totalBytes) {
+                            throw ApiError(502, JsonValue.ofStrings(mapOf("error" to "安装包下载不完整，请重试")))
+                        }
+                        onProgress(bytesRead, if (totalBytes > 0L) totalBytes else bytesRead)
+
+                        val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                        val expected = expectedSha256?.trim()?.lowercase().orEmpty()
+                        if (expected.isNotEmpty() && actualSha256 != expected) {
+                            throw ApiError(502, JsonValue.ofStrings(mapOf("error" to "安装包校验失败，文件可能已损坏，请重试")))
+                        }
+
+                        if (destination.exists()) {
+                            destination.delete()
+                        }
+                        if (!partFile.renameTo(destination)) {
+                            partFile.copyTo(destination, overwrite = true)
+                            partFile.delete()
+                        }
+                        return@withContext DownloadedFile(
+                            file = destination,
+                            sizeBytes = bytesRead,
+                            sha256 = actualSha256,
+                        )
+                    }
+                } finally {
+                    cancelHandle?.dispose()
+                }
+            }
+            throw ApiError(502, JsonValue.ofStrings(mapOf("error" to "下载未完成，请重试")))
+        } catch (e: CancellationException) {
+            partFile.delete()
+            throw e
+        } catch (e: Exception) {
+            partFile.delete()
+            throw e
+        }
+    }
+
     private fun execute(builder: Request.Builder, authenticated: Boolean): JsonValue {
         val sentToken = if (authenticated) token else null
         if (!sentToken.isNullOrEmpty()) {
@@ -214,6 +377,7 @@ class SytimeApiClient(
 
     companion object {
         const val MAX_IMAGE_BYTES = 2 * 1024 * 1024
+        const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val JPEG_MEDIA_TYPE = "image/jpeg".toMediaType()
 

@@ -4,7 +4,10 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { setCookie, deleteCookie } = require('hono/cookie');
 const { query } = require('../../../../../packages/db/src/client.ts');
-const { normalizeDefaultPage, validHandle } = require('../../../../../packages/shared/src/index.ts');
+const {
+  normalizeDefaultPage,
+  validHandle,
+} = require('../../../../../packages/shared/src/index.ts');
 const { withUpload } = require('../../upload');
 const { createModeration, image, labels } = require('./moderation');
 const {
@@ -405,9 +408,7 @@ module.exports = function mountAccounts(app, services) {
       context.dish_exists = !!dish;
       if (dish) context.dish_name = dish.name;
       if (request.status === 'approved' && !payload.image_url && request.published_id) {
-        const rec = query(db, 'SELECT image_url FROM recipes WHERE id=?').get(
-          request.published_id,
-        );
+        const rec = query(db, 'SELECT image_url FROM recipes WHERE id=?').get(request.published_id);
         if (rec?.image_url) context.published_image_url = safeImagePreviewUrl(rec.image_url);
       }
     }
@@ -469,20 +470,7 @@ module.exports = function mountAccounts(app, services) {
               SELECT 1 FROM shops s WHERE s.id = CAST(json_extract(r.payload, '$.shop_id') AS INTEGER) AND s.name LIKE ?
             ))
           )`,
-          params: [
-            numericId,
-            like,
-            like,
-            like,
-            like,
-            like,
-            like,
-            like,
-            like,
-            like,
-            like,
-            like,
-          ],
+          params: [numericId, like, like, like, like, like, like, like, like, like, like, like],
         };
       };
       const buildWhere = ({ includeStatus = true, includeKind = true } = {}) => {
@@ -734,11 +722,15 @@ module.exports = function mountAccounts(app, services) {
       }
       case 'shop': {
         title = String(payload.name || '');
-        detail = [payload.address, payload.location_note].filter(Boolean).join(' · ');
+        const reviewNote = payload.initial_review ? `附首评 ${payload.initial_review.rating}★` : '';
+        detail = [payload.address, payload.location_note, reviewNote].filter(Boolean).join(' · ');
         if (payload.type) meta.shop_type = String(payload.type);
         if (payload.campus_distance_m != null)
           meta.campus_distance_m = Number(payload.campus_distance_m);
         if (payload.campus_walk_min != null) meta.campus_walk_min = Number(payload.campus_walk_min);
+        if (payload.initial_review && payload.initial_review.rating != null) {
+          meta.rating = Number(payload.initial_review.rating);
+        }
         break;
       }
       case 'shop_review': {
@@ -1004,7 +996,7 @@ module.exports = function mountAccounts(app, services) {
       return c.json({
         users: query(
           db,
-          "SELECT CASE WHEN u.sso_subject IS NULL THEN 'local' ELSE 'sso' END auth_source,u.id,u.real_name,u.username,u.nickname,u.student_number,u.class_name,u.role,u.status,u.allow_appeal,u.ban_reason,u.created_at,u.first_login_at,u.last_login_at FROM users u WHERE (u.role<>'operator' OR ?='operator') AND (COALESCE(u.username,'') LIKE ? OR COALESCE(u.real_name,'') LIKE ? OR COALESCE(u.nickname,'') LIKE ? OR CAST(u.id AS TEXT) = ?) ORDER BY u.id DESC LIMIT ? OFFSET ?",
+          "SELECT CASE WHEN u.sso_subject IS NULL THEN 'local' ELSE 'sso' END auth_source,u.id,u.real_name,u.username,u.nickname,u.student_number,u.class_name,u.role,u.status,u.allow_appeal,u.ban_reason,u.created_at,u.first_login_at,u.last_login_at,u.last_visit_at FROM users u WHERE (u.role<>'operator' OR ?='operator') AND (COALESCE(u.username,'') LIKE ? OR COALESCE(u.real_name,'') LIKE ? OR COALESCE(u.nickname,'') LIKE ? OR CAST(u.id AS TEXT) = ?) ORDER BY u.id DESC LIMIT ? OFFSET ?",
         ).all(current(c).role, search, search, search, numericId, limit, offset),
         total: query(
           db,
@@ -1019,7 +1011,7 @@ module.exports = function mountAccounts(app, services) {
     action((c) => {
       const user = query(
         db,
-        "SELECT CASE WHEN sso_subject IS NULL THEN 'local' ELSE 'sso' END auth_source,id,real_name,username,nickname,student_number,class_name,role,status,created_at,first_login_at,last_login_at FROM users WHERE id=?",
+        "SELECT CASE WHEN sso_subject IS NULL THEN 'local' ELSE 'sso' END auth_source,id,real_name,username,nickname,student_number,class_name,role,status,created_at,first_login_at,last_login_at,last_visit_at FROM users WHERE id=?",
       ).get(Number(c.req.param('id')));
       if (!user || (user.role === 'operator' && current(c).role !== 'operator'))
         throw error(404, '用户不存在');
@@ -1062,7 +1054,7 @@ module.exports = function mountAccounts(app, services) {
         notify(db, id, '欢迎加入拾光酥糕', '运营者已为你创建教师账号，并自动授予「师者」头衔。');
         const created = query(
           db,
-          "SELECT CASE WHEN sso_subject IS NULL THEN 'local' ELSE 'sso' END auth_source,id,real_name,username,nickname,student_number,class_name,role,status,created_at,first_login_at,last_login_at FROM users WHERE id=?",
+          "SELECT CASE WHEN sso_subject IS NULL THEN 'local' ELSE 'sso' END auth_source,id,real_name,username,nickname,student_number,class_name,role,status,created_at,first_login_at,last_login_at,last_visit_at FROM users WHERE id=?",
         ).get(id);
         return c.json(
           {

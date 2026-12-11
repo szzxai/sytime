@@ -1,4 +1,11 @@
-import { atLeast } from '@sytime/shared';
+import {
+  atLeast,
+  shopReportReasonLabels,
+  shopStatusLabels,
+  type Shop,
+  type ShopReportReason,
+  type ShopStatus,
+} from '@sytime/shared';
 import './AdminPage.css';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -7,6 +14,7 @@ import { AdminAnalytics } from '../components/AdminAnalytics';
 import { AdminReviews } from '../components/AdminReviews';
 import { AdminTickets } from '../components/AdminTickets';
 import { PersonLink } from '../components/PersonLink';
+import { SiteLink } from '../components/SiteLink';
 import { AdminUsers } from '../components/AdminUsers';
 import { TitleManagement } from '../components/TitleManagement';
 import { WikiManagement } from '../components/WikiManagement';
@@ -373,7 +381,202 @@ function Content() {
           }
         />
       )}
+      <AdminShopStatus />
     </div>
+  );
+}
+type ShopReportRow = {
+  id: number;
+  shop_id: number;
+  reason_type: ShopReportReason;
+  note: string;
+  created_at: number;
+  shop_name: string;
+  shop_address: string;
+  shop_status: ShopStatus;
+  shop_status_note: string;
+  amap_poi_id: string;
+  reporter_name: string;
+};
+function AdminShopStatus() {
+  const toast = useToast();
+  const q = useQuery(
+    endpoint<{
+      poi_search_configured: boolean;
+      reports: ShopReportRow[];
+      flagged_shops: (Shop & { open_reports_count: number })[];
+      status_counts: Record<ShopStatus, number>;
+    }>('/api/shops/admin/reports'),
+  );
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['/api/shops/admin/reports'] });
+    void queryClient.invalidateQueries({
+      predicate: (query) => String(query.queryKey[0]).startsWith('/api/shops'),
+    });
+  };
+  const setStatus = useMutation({
+    mutationFn: ({ shopId, status, note }: { shopId: number; status: ShopStatus; note: string }) =>
+      api<{ message?: string }>(`/api/shops/${shopId}/status`, {
+        method: 'PATCH',
+        body: { status, status_note: note },
+      }),
+    onSuccess: (res) => {
+      toast(res?.message || '店铺状态已更新');
+      refresh();
+    },
+    onError: (e) => toast(e.message, 'error'),
+  });
+  const verify = useMutation({
+    mutationFn: (shopId: number) =>
+      api<{ message?: string }>(`/api/shops/${shopId}/verify`, { method: 'POST' }),
+    onSuccess: (res) => {
+      toast(res?.message || '核验完成');
+      refresh();
+    },
+    onError: (e) => toast(e.message, 'error'),
+  });
+
+  return (
+    <section className="admin-panel" aria-labelledby="shopStatusTitle">
+      <div className="admin-panel__head">
+        <h2 id="shopStatusTitle">必吃榜店铺状态与纠错</h2>
+        {q.data?.status_counts && (
+          <span>
+            正常 {q.data.status_counts.active} · 疑似停业 {q.data.status_counts.closed_suspected} ·
+            已停业 {q.data.status_counts.closed}
+          </span>
+        )}
+      </div>
+      {q.isPending ? (
+        <Loading />
+      ) : q.error ? (
+        <ErrorState error={q.error} retry={q.refetch} />
+      ) : !q.data.reports.length && !q.data.flagged_shops.length ? (
+        <p className="u-muted u-fs-sm">当前没有待处理的店铺状态反馈或异常店铺。</p>
+      ) : (
+        <div className="stack">
+          {q.data.reports.map((r) => (
+            <div className="submission-row" key={`report-${r.id}`}>
+              <div>
+                <div className="row row--sm">
+                  <SiteLink href={`/shop?id=${r.shop_id}`}>
+                    <strong>{r.shop_name}</strong>
+                  </SiteLink>
+                  <span className="tag" data-hue="ochre">
+                    {shopReportReasonLabels[r.reason_type] || r.reason_type}
+                  </span>
+                  <span className="u-muted u-fs-xs">
+                    {r.reporter_name} · {formatTime(r.created_at)}
+                  </span>
+                </div>
+                {r.note && <p className="u-muted u-fs-sm u-mt-1">{r.note}</p>}
+              </div>
+              <div className="row row--sm">
+                {r.amap_poi_id && q.data.poi_search_configured && (
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={verify.isPending}
+                    onClick={() => verify.mutate(r.shop_id)}
+                  >
+                    重新核验高德
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={setStatus.isPending}
+                  onClick={() =>
+                    setStatus.mutate({ shopId: r.shop_id, status: 'active', note: '' })
+                  }
+                >
+                  恢复正常
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={setStatus.isPending}
+                  onClick={() =>
+                    setStatus.mutate({
+                      shopId: r.shop_id,
+                      status: 'closed_suspected',
+                      note: r.note || '收到状态反馈，待核实',
+                    })
+                  }
+                >
+                  标为疑似停业
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--danger-quiet btn--sm"
+                  disabled={setStatus.isPending}
+                  onClick={() =>
+                    setStatus.mutate({
+                      shopId: r.shop_id,
+                      status: 'closed',
+                      note: r.note || '已核实停业',
+                    })
+                  }
+                >
+                  确认停业
+                </button>
+              </div>
+            </div>
+          ))}
+          {q.data.flagged_shops.map((s) => (
+            <div className="submission-row" key={`flagged-${s.id}`}>
+              <div>
+                <div className="row row--sm">
+                  <SiteLink href={`/shop?id=${s.id}`}>
+                    <strong>{s.name}</strong>
+                  </SiteLink>
+                  <span className="tag" data-hue={s.status === 'closed' ? 'vermilion' : 'ochre'}>
+                    {shopStatusLabels[s.status || 'closed_suspected']}
+                  </span>
+                </div>
+                <p className="u-muted u-fs-sm u-mt-1">{s.status_note || s.address}</p>
+              </div>
+              <div className="row row--sm">
+                {s.amap_poi_id && q.data.poi_search_configured && (
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={verify.isPending}
+                    onClick={() => verify.mutate(s.id)}
+                  >
+                    重新核验高德
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={setStatus.isPending}
+                  onClick={() => setStatus.mutate({ shopId: s.id, status: 'active', note: '' })}
+                >
+                  恢复营业
+                </button>
+                {s.status !== 'closed' && (
+                  <button
+                    type="button"
+                    className="btn btn--danger-quiet btn--sm"
+                    disabled={setStatus.isPending}
+                    onClick={() =>
+                      setStatus.mutate({
+                        shopId: s.id,
+                        status: 'closed',
+                        note: s.status_note || '已确认停业',
+                      })
+                    }
+                  >
+                    确认停业
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 function Audit() {

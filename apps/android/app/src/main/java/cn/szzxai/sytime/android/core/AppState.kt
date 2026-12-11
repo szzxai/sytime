@@ -49,6 +49,7 @@ class AppState(private val appContext: Context) {
     private val credentialStore = CredentialStore(appContext)
 
     val api: SytimeApiClient
+    val updates: AppUpdateManager
 
     var user by mutableStateOf(JsonValue.NULL)
     var unreadCount by mutableIntStateOf(0)
@@ -96,6 +97,14 @@ class AppState(private val appContext: Context) {
                 postNotice("登录已过期，请重新登录。当前浏览内容已保留。")
             }
         }
+        updates = AppUpdateManager(
+            appContext = appContext,
+            prefs = prefs,
+            scope = scope,
+            apiProvider = { api },
+            postNotice = ::postNotice,
+            isOfflineProvider = { isOffline },
+        )
         startNetworkMonitor()
     }
 
@@ -162,6 +171,7 @@ class AppState(private val appContext: Context) {
         if (persist) {
             prefs.edit().putString("server_url", validUrl).apply()
         }
+        updates.resetForOriginChange()
         sessionRevision++
     }
 
@@ -366,6 +376,7 @@ class AppState(private val appContext: Context) {
                                 wasOffline = false
                                 postNotice("网络已恢复")
                             }
+                            updates.onNetworkAvailable()
                         }
                     }
 

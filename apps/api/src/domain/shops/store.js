@@ -40,7 +40,7 @@ const SORTS = {
   north: CAMPUS_ORDER,
   east: CAMPUS_ORDER,
   metro:
-    'shops.metro_distance_m ASC, shops.metro_walk_min ASC, shops.name COLLATE NOCASE ASC, shops.id ASC',
+    "(CASE WHEN shops.metro_station = '' OR shops.metro_distance_m <= 0 THEN 1 ELSE 0 END) ASC, shops.metro_distance_m ASC, shops.metro_walk_min ASC, shops.name COLLATE NOCASE ASC, shops.id ASC",
   likes:
     LIKES_COUNT + ' DESC, shops.campus_distance_m ASC, shops.name COLLATE NOCASE ASC, shops.id ASC',
   reviews:
@@ -93,12 +93,18 @@ const LIMITS = {
   address: 60,
   location_note: 40,
   dianping_url: 500,
+  amap_poi_id: 64,
+  status_note: 200,
+  report_note: 200,
   type: 8,
   metro_station: 30,
   metro_exit: 20,
   distance_m: [1, 20000],
   walk_min: [1, 240],
 };
+const VALID_SOURCES = new Set(['amap_pick', 'manual', 'community']);
+const VALID_STATUSES = new Set(['active', 'closed_suspected', 'closed']);
+const VALID_REPORT_REASONS = new Set(['closed', 'relocated', 'info_error']);
 class ShopError extends Error {
   constructor(status, error, extra) {
     super(error);
@@ -150,7 +156,21 @@ function migrate(db) {
     db.$client.exec('ALTER TABLE shops ADD COLUMN campus_walk_min INTEGER NOT NULL DEFAULT 0');
   if (columns.indexOf('dianping_url') === -1)
     db.$client.exec("ALTER TABLE shops ADD COLUMN dianping_url TEXT NOT NULL DEFAULT ''");
+  if (columns.indexOf('amap_poi_id') === -1)
+    db.$client.exec("ALTER TABLE shops ADD COLUMN amap_poi_id TEXT NOT NULL DEFAULT ''");
+  if (columns.indexOf('source') === -1)
+    db.$client.exec("ALTER TABLE shops ADD COLUMN source TEXT NOT NULL DEFAULT 'community'");
+  if (columns.indexOf('status') === -1)
+    db.$client.exec("ALTER TABLE shops ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+  if (columns.indexOf('status_note') === -1)
+    db.$client.exec("ALTER TABLE shops ADD COLUMN status_note TEXT NOT NULL DEFAULT ''");
+  if (columns.indexOf('last_verified_at') === -1)
+    db.$client.exec('ALTER TABLE shops ADD COLUMN last_verified_at INTEGER');
   db.$client.exec('CREATE INDEX IF NOT EXISTS idx_shops_campus ON shops(campus_distance_m)');
+  db.$client.exec('CREATE INDEX IF NOT EXISTS idx_shops_status ON shops(status)');
+  db.$client.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shops_amap_poi ON shops(amap_poi_id) WHERE amap_poi_id <> ''",
+  );
   db.$client.exec(
     'CREATE INDEX IF NOT EXISTS idx_shops_type_campus ON shops(type, campus_distance_m, campus_walk_min)',
   );
@@ -196,6 +216,21 @@ function migrate(db) {
     db.$client.exec('ALTER TABLE shop_reviews ADD COLUMN total_price REAL');
   if (reviewColumns.indexOf('image_url') === -1)
     db.$client.exec("ALTER TABLE shop_reviews ADD COLUMN image_url TEXT NOT NULL DEFAULT ''");
+  db.$client.exec(`
+    CREATE TABLE IF NOT EXISTS shop_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      shop_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      reason_type TEXT NOT NULL CHECK(reason_type IN ('closed','relocated','info_error')),
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved','dismissed')),
+      handled_by INTEGER,
+      handled_at INTEGER,
+      created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_reports_shop ON shop_reports(shop_id, status);
+    CREATE INDEX IF NOT EXISTS idx_shop_reports_status ON shop_reports(status, created_at DESC);
+  `);
 }
 // 评价人数：1–99 的整数，选填
 function reviewGuests(value) {
@@ -389,9 +424,52 @@ function insidePolygon(lat, lng, polygon) {
   }
   return inside;
 }
+function validateInitialReview(raw, fields) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object') {
+    fields.initial_review = '评价信息格式有误';
+    return null;
+  }
+  const rating = Number(raw.rating);
+  const content = text(raw.content);
+  const guests = reviewGuests(raw.guests);
+  const totalPrice = reviewTotalPrice(raw.total_price);
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    fields.initial_review_rating = '首条评价评分须为 1–5 星';
+  }
+  if (content.length > 500) {
+    fields.initial_review_content = '评价内容不能超过 500 字';
+  }
+  if (guests === undefined) {
+    fields.initial_review_guests = '就餐人数须为 1–99 的整数';
+  }
+  if (totalPrice === undefined) {
+    fields.initial_review_total_price = '总价须为 0–100000 的数字';
+  }
+  if (
+    fields.initial_review_rating ||
+    fields.initial_review_content ||
+    fields.initial_review_guests ||
+    fields.initial_review_total_price
+  ) {
+    return null;
+  }
+  return {
+    rating,
+    content,
+    guests,
+    total_price: totalPrice,
+  };
+}
 function validate(body, polygon) {
   const fields = {};
   const input = body || {};
+  const amap_poi_id = text(input.amap_poi_id).slice(0, LIMITS.amap_poi_id);
+  if (amap_poi_id && !/^[A-Za-z0-9_-]{4,64}$/.test(amap_poi_id)) {
+    fields.amap_poi_id = '高德地点编号格式无效';
+  }
+  const rawSource = text(input.source);
+  const source = VALID_SOURCES.has(rawSource) ? rawSource : amap_poi_id ? 'amap_pick' : 'manual';
   const name = text(input.name);
   if (!name) fields.name = '请输入店铺名称';
   else if (name.length > LIMITS.name) fields.name = '店铺名称不能超过 ' + LIMITS.name + ' 字';
@@ -399,7 +477,7 @@ function validate(body, polygon) {
   if (!address) fields.address = '请输入店铺地址';
   else if (address.length > LIMITS.address)
     fields.address = '店铺地址不能超过 ' + LIMITS.address + ' 字';
-  else if (!ROAD_RE.test(address) || !NUM_END_RE.test(address))
+  else if (!amap_poi_id && (!ROAD_RE.test(address) || !NUM_END_RE.test(address)))
     fields.address = '地址格式应包含道路/巷坊名与门牌号（如十梓街 123 号、滚绣坊 51 号）';
   const location_note = text(input.location_note);
   if (location_note.length > LIMITS.location_note)
@@ -434,34 +512,54 @@ function validate(body, polygon) {
   } else if (!insidePolygon(lat, lng, polygon)) {
     fields.lat = '店铺位置不在苏州市姑苏区行政范围内';
   }
-  const distances = [
-    ['campus_distance_m', '苏州中学本部', 'distance_m'],
-    ['metro_distance_m', '地铁站出口', 'distance_m'],
-  ];
-  distances.forEach(function (item) {
-    const value = int(input[item[0]]);
-    if (value === null || value < LIMITS.distance_m[0] || value > LIMITS.distance_m[1]) {
-      fields[item[0]] = '请输入距离' + item[1] + '的步行距离（1–20000 米）';
-    }
-  });
-  const walks = [
-    ['campus_walk_min', '苏州中学本部'],
-    ['metro_walk_min', '地铁站出口'],
-  ];
-  walks.forEach(function (item) {
-    const value = int(input[item[0]]);
-    if (value === null || value < LIMITS.walk_min[0] || value > LIMITS.walk_min[1]) {
-      fields[item[0]] = '请输入到' + item[1] + '的预计步行时间（1–240 分钟）';
-    }
-  });
+  const campusDist = int(input.campus_distance_m);
+  if (
+    campusDist === null ||
+    campusDist < LIMITS.distance_m[0] ||
+    campusDist > LIMITS.distance_m[1]
+  ) {
+    fields.campus_distance_m = '请输入距离苏州中学本部的步行距离（1–20000 米）';
+  }
+  const campusWalk = int(input.campus_walk_min);
+  if (campusWalk === null || campusWalk < LIMITS.walk_min[0] || campusWalk > LIMITS.walk_min[1]) {
+    fields.campus_walk_min = '请输入到苏州中学本部的预计步行时间（1–240 分钟）';
+  }
   const metro_station = text(input.metro_station);
-  if (!metro_station) fields.metro_station = '请输入最近的地铁站';
-  else if (metro_station.length > LIMITS.metro_station)
-    fields.metro_station = '地铁站名称不能超过 ' + LIMITS.metro_station + ' 字';
   const metro_exit = text(input.metro_exit);
-  if (!metro_exit) fields.metro_exit = '请输入最近的出口（例如 3 号口）';
-  else if (metro_exit.length > LIMITS.metro_exit)
-    fields.metro_exit = '出口名称不能超过 ' + LIMITS.metro_exit + ' 字';
+  const hasMetroDist =
+    input.metro_distance_m !== undefined &&
+    input.metro_distance_m !== null &&
+    String(input.metro_distance_m).trim() !== '' &&
+    !(String(input.metro_distance_m).trim() === '0' && !metro_station && !metro_exit);
+  const hasMetroWalk =
+    input.metro_walk_min !== undefined &&
+    input.metro_walk_min !== null &&
+    String(input.metro_walk_min).trim() !== '' &&
+    !(String(input.metro_walk_min).trim() === '0' && !metro_station && !metro_exit);
+  const hasAnyMetro = !!(metro_station || metro_exit || hasMetroDist || hasMetroWalk);
+  let metroDist = 0;
+  let metroWalk = 0;
+  if (hasAnyMetro) {
+    if (!metro_station) fields.metro_station = '请输入最近的地铁站';
+    else if (metro_station.length > LIMITS.metro_station)
+      fields.metro_station = '地铁站名称不能超过 ' + LIMITS.metro_station + ' 字';
+    if (!metro_exit) fields.metro_exit = '请输入最近的出口（例如 3 号口）';
+    else if (metro_exit.length > LIMITS.metro_exit)
+      fields.metro_exit = '出口名称不能超过 ' + LIMITS.metro_exit + ' 字';
+    metroDist = int(input.metro_distance_m);
+    if (
+      metroDist === null ||
+      metroDist < LIMITS.distance_m[0] ||
+      metroDist > LIMITS.distance_m[1]
+    ) {
+      fields.metro_distance_m = '请输入距离地铁站出口的步行距离（1–20000 米）';
+    }
+    metroWalk = int(input.metro_walk_min);
+    if (metroWalk === null || metroWalk < LIMITS.walk_min[0] || metroWalk > LIMITS.walk_min[1]) {
+      fields.metro_walk_min = '请输入到地铁站出口的预计步行时间（1–240 分钟）';
+    }
+  }
+  const initial_review = validateInitialReview(input.initial_review, fields);
   if (Object.keys(fields).length) {
     const error = new ShopError(422, '店铺信息有误，请检查后重试');
     error.fields = fields;
@@ -472,20 +570,23 @@ function validate(body, polygon) {
     address: address,
     location_note: location_note,
     dianping_url: dianping_url,
+    amap_poi_id: amap_poi_id,
+    source: source,
     type: type,
     lat: Number(lat.toFixed(6)),
     lng: Number(lng.toFixed(6)),
-    campus_distance_m: int(input.campus_distance_m),
-    campus_walk_min: int(input.campus_walk_min),
+    campus_distance_m: campusDist,
+    campus_walk_min: campusWalk,
     // Keep old NOT NULL columns populated during the transition for existing DB files.
-    north_gate_distance_m: int(input.campus_distance_m),
-    north_gate_walk_min: int(input.campus_walk_min),
-    east_gate_distance_m: int(input.campus_distance_m),
-    east_gate_walk_min: int(input.campus_walk_min),
-    metro_station: metro_station,
-    metro_exit: metro_exit,
-    metro_distance_m: int(input.metro_distance_m),
-    metro_walk_min: int(input.metro_walk_min),
+    north_gate_distance_m: campusDist,
+    north_gate_walk_min: campusWalk,
+    east_gate_distance_m: campusDist,
+    east_gate_walk_min: campusWalk,
+    metro_station: hasAnyMetro ? metro_station : '',
+    metro_exit: hasAnyMetro ? metro_exit : '',
+    metro_distance_m: hasAnyMetro ? metroDist : 0,
+    metro_walk_min: hasAnyMetro ? metroWalk : 0,
+    ...(initial_review ? { initial_review } : {}),
   };
 }
 /* ---------- 查询 ---------- */
@@ -496,15 +597,20 @@ function publicShop(row) {
     address: row.address,
     location_note: row.location_note || '',
     dianping_url: row.dianping_url || '',
+    amap_poi_id: row.amap_poi_id || '',
+    source: row.source || 'community',
+    status: row.status || 'active',
+    status_note: row.status_note || '',
+    last_verified_at: row.last_verified_at ?? null,
     type: row.type,
     lat: row.lat,
     lng: row.lng,
     campus_distance_m: row.campus_distance_m || row.north_gate_distance_m || 0,
     campus_walk_min: row.campus_walk_min || row.north_gate_walk_min || 0,
-    metro_station: row.metro_station,
-    metro_exit: row.metro_exit,
-    metro_distance_m: row.metro_distance_m,
-    metro_walk_min: row.metro_walk_min,
+    metro_station: row.metro_station || '',
+    metro_exit: row.metro_exit || '',
+    metro_distance_m: Number(row.metro_distance_m || 0),
+    metro_walk_min: Number(row.metro_walk_min || 0),
     likes_count: Number(row.likes_count || 0),
     reviews_count: Number(row.reviews_count || 0),
     ratings_count: Number(row.ratings_count || 0),
@@ -531,6 +637,9 @@ function buildFilterQuery(opt) {
   const clauses = [];
   const params = [];
   let needsEngagementFilter = false;
+  if (!opt.include_closed) {
+    clauses.push("COALESCE(shops.status, 'active') <> 'closed'");
+  }
   if (type && type !== '全部') {
     clauses.push('shops.type = ?');
     params.push(type);
@@ -677,31 +786,70 @@ function mapPoints(db, options) {
   return { points: rows, total: rows.length };
 }
 function count(db) {
-  return Number(query(db, 'SELECT COUNT(*) AS n FROM shops').get().n);
+  return Number(
+    query(db, "SELECT COUNT(*) AS n FROM shops WHERE COALESCE(status, 'active') <> 'closed'").get()
+      .n,
+  );
+}
+function statusCounts(db) {
+  const rows = query(
+    db,
+    "SELECT COALESCE(status, 'active') AS status, COUNT(*) AS n FROM shops GROUP BY COALESCE(status, 'active')",
+  ).all();
+  const counts = { active: 0, closed_suspected: 0, closed: 0 };
+  for (const row of rows) {
+    if (Object.hasOwn(counts, row.status)) counts[row.status] = Number(row.n || 0);
+  }
+  return counts;
 }
 function get(db, id) {
   const row = query(db, 'SELECT * FROM shops WHERE id = ?').get(id);
   return row ? publicShop(row) : null;
 }
+function findDuplicate(db, { name, amap_poi_id }) {
+  const poi = text(amap_poi_id);
+  if (poi) {
+    const byPoi = query(db, 'SELECT id, name, amap_poi_id FROM shops WHERE amap_poi_id = ?').get(
+      poi,
+    );
+    if (byPoi) return byPoi;
+  }
+  const cleanName = text(name);
+  if (cleanName) {
+    const byName = query(db, 'SELECT id, name, amap_poi_id FROM shops WHERE name = ?').get(
+      cleanName,
+    );
+    if (byName) return byName;
+  }
+  return null;
+}
 function create(db, body, user, config) {
   const values = validate(body, config && config.area && config.area.polygon);
-  const existing = query(db, 'SELECT id FROM shops WHERE name = ?').get(values.name);
+  const existing = findDuplicate(db, values);
   if (existing) {
-    throw new ShopError(409, '已有同名店铺', { message: '已有同名店铺', existing_id: existing.id });
+    throw new ShopError(409, '该店铺已在必吃榜中', {
+      message: '该店铺已在必吃榜中',
+      existing_id: existing.id,
+      shop_id: existing.id,
+    });
   }
   let info;
+  const verifiedAt = values.amap_poi_id ? Math.floor(Date.now() / 1000) : null;
   try {
     info = query(
       db,
-      `INSERT INTO shops (name, address, location_note, dianping_url, type, lat, lng,
+      `INSERT INTO shops (name, address, location_note, dianping_url, amap_poi_id, source, status, status_note, last_verified_at, type, lat, lng,
           north_gate_distance_m, north_gate_walk_min, east_gate_distance_m, east_gate_walk_min,
           campus_distance_m, campus_walk_min, metro_station, metro_exit, metro_distance_m, metro_walk_min, created_by, created_by_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       values.name,
       values.address,
       values.location_note,
       values.dianping_url,
+      values.amap_poi_id,
+      values.source,
+      verifiedAt,
       values.type,
       values.lat,
       values.lng,
@@ -716,24 +864,152 @@ function create(db, body, user, config) {
       values.metro_distance_m,
       values.metro_walk_min,
       user ? user.id : null,
-      user ? user.username || '' : '',
+      user ? user.username || user.real_name || '' : '',
     );
   } catch (err) {
     // 并发下唯一索引兜底
     if (err && (err.errcode === 2067 || /UNIQUE constraint failed/.test(String(err.message)))) {
-      const row = query(db, 'SELECT id FROM shops WHERE name = ?').get(values.name);
-      throw new ShopError(409, '已有同名店铺', {
-        message: '已有同名店铺',
+      const row = findDuplicate(db, values);
+      throw new ShopError(409, '该店铺已在必吃榜中', {
+        message: '该店铺已在必吃榜中',
         existing_id: row ? row.id : undefined,
+        shop_id: row ? row.id : undefined,
       });
     }
     throw err;
   }
-  return get(db, Number(info.lastInsertRowid));
+  const shopId = Number(info.lastInsertRowid);
+  if (values.initial_review && user && user.id) {
+    query(
+      db,
+      `INSERT INTO shop_reviews(shop_id,user_id,rating,content,guests,total_price,image_url)
+       VALUES(?,?,?,?,?,?,'')
+       ON CONFLICT(shop_id,user_id) DO UPDATE SET rating=excluded.rating,content=excluded.content,guests=excluded.guests,total_price=excluded.total_price,updated_at=unixepoch()`,
+    ).run(
+      shopId,
+      user.id,
+      values.initial_review.rating,
+      values.initial_review.content,
+      values.initial_review.guests,
+      values.initial_review.total_price,
+    );
+  }
+  return get(db, shopId);
+}
+function createReport(db, shopId, userId, reasonType, note) {
+  const cleanReason = text(reasonType);
+  if (!VALID_REPORT_REASONS.has(cleanReason)) {
+    throw new ShopError(422, '请选择有效的反馈类型', {
+      fields: { reason_type: '请选择已停业、已搬迁或信息有误' },
+    });
+  }
+  const cleanNote = text(note);
+  if (cleanNote.length > LIMITS.report_note) {
+    throw new ShopError(422, '补充说明不能超过 ' + LIMITS.report_note + ' 字', {
+      fields: { note: '补充说明不能超过 ' + LIMITS.report_note + ' 字' },
+    });
+  }
+  const shop = get(db, shopId);
+  if (!shop) throw new ShopError(404, '店铺不存在或已被删除');
+  const existing = query(
+    db,
+    "SELECT id FROM shop_reports WHERE shop_id = ? AND user_id = ? AND status = 'open'",
+  ).get(shopId, userId);
+  if (existing) {
+    throw new ShopError(409, '你已提交过该店铺的状态反馈，请等待核实');
+  }
+  const info = query(
+    db,
+    "INSERT INTO shop_reports(shop_id, user_id, reason_type, note, status) VALUES(?, ?, ?, ?, 'open')",
+  ).run(shopId, userId, cleanReason, cleanNote);
+  let autoFlagged = false;
+  if (
+    (cleanReason === 'closed' || cleanReason === 'relocated') &&
+    (shop.status || 'active') === 'active'
+  ) {
+    const openCount = Number(
+      query(
+        db,
+        "SELECT COUNT(DISTINCT user_id) AS n FROM shop_reports WHERE shop_id = ? AND status = 'open' AND reason_type IN ('closed','relocated')",
+      ).get(shopId).n || 0,
+    );
+    if (openCount >= 2) {
+      const autoNote =
+        cleanReason === 'relocated' ? '多位同学反馈已搬迁，待核实' : '多位同学反馈已停业，待核实';
+      query(
+        db,
+        "UPDATE shops SET status = 'closed_suspected', status_note = ?, updated_at = unixepoch() WHERE id = ?",
+      ).run(autoNote, shopId);
+      autoFlagged = true;
+    }
+  }
+  return {
+    id: Number(info.lastInsertRowid),
+    shop_id: shopId,
+    reason_type: cleanReason,
+    note: cleanNote,
+    auto_flagged: autoFlagged,
+    shop: get(db, shopId),
+  };
+}
+function updateStatus(db, shopId, nextStatus, statusNote, actorId) {
+  const cleanStatus = text(nextStatus);
+  if (!VALID_STATUSES.has(cleanStatus)) {
+    throw new ShopError(422, '店铺状态无效', {
+      fields: { status: '请选择正常营业、疑似停业或已确认停业' },
+    });
+  }
+  const cleanNote = text(statusNote).slice(0, LIMITS.status_note);
+  const shop = get(db, shopId);
+  if (!shop) throw new ShopError(404, '店铺不存在或已被删除');
+  query(
+    db,
+    'UPDATE shops SET status = ?, status_note = ?, updated_at = unixepoch() WHERE id = ?',
+  ).run(cleanStatus, cleanStatus === 'active' ? '' : cleanNote, shopId);
+  query(
+    db,
+    "UPDATE shop_reports SET status = 'resolved', handled_by = ?, handled_at = unixepoch() WHERE shop_id = ? AND status = 'open'",
+  ).run(actorId || null, shopId);
+  return get(db, shopId);
+}
+function listAdminReports(db) {
+  const reports = query(
+    db,
+    `SELECT r.id, r.shop_id, r.user_id, r.reason_type, r.note, r.status, r.created_at,
+      s.name AS shop_name, s.address AS shop_address, s.type AS shop_type,
+      COALESCE(s.status, 'active') AS shop_status, COALESCE(s.status_note, '') AS shop_status_note,
+      COALESCE(s.amap_poi_id, '') AS amap_poi_id,
+      COALESCE(NULLIF(CASE WHEN u.sso_subject IS NOT NULL THEN u.real_name ELSE u.username END, ''), NULLIF(u.nickname, ''), '同学') AS reporter_name
+     FROM shop_reports r
+     JOIN shops s ON s.id = r.shop_id
+     LEFT JOIN users u ON u.id = r.user_id
+     WHERE r.status = 'open'
+     ORDER BY r.created_at DESC, r.id DESC
+     LIMIT 100`,
+  ).all();
+  const flaggedShops = query(
+    db,
+    `SELECT s.*,
+      (SELECT COUNT(*) FROM shop_reports r WHERE r.shop_id = s.id AND r.status = 'open') AS open_reports_count
+     FROM shops s
+     WHERE COALESCE(s.status, 'active') IN ('closed_suspected', 'closed')
+     ORDER BY CASE WHEN s.status = 'closed_suspected' THEN 0 ELSE 1 END ASC, s.updated_at DESC, s.id DESC
+     LIMIT 100`,
+  )
+    .all()
+    .map(function (row) {
+      return Object.assign(publicShop(row), {
+        open_reports_count: Number(row.open_reports_count || 0),
+      });
+    });
+  return { reports, flagged_shops: flaggedShops, status_counts: statusCounts(db) };
 }
 function types(db) {
   // 预设类型 + 库中已出现的自定义类型
-  const used = query(db, 'SELECT DISTINCT type FROM shops ORDER BY type')
+  const used = query(
+    db,
+    "SELECT DISTINCT type FROM shops WHERE COALESCE(status, 'active') <> 'closed' ORDER BY type",
+  )
     .all()
     .map(function (r) {
       return r.type;
@@ -750,6 +1026,8 @@ module.exports = {
   DEFAULT_SORT,
   AREA_TEXT,
   LIMITS,
+  VALID_STATUSES,
+  VALID_REPORT_REASONS,
   ShopError,
   reviewGuests,
   reviewTotalPrice,
@@ -764,7 +1042,12 @@ module.exports = {
   list,
   mapPoints,
   count,
+  statusCounts,
   get,
+  findDuplicate,
   create,
+  createReport,
+  updateStatus,
+  listAdminReports,
   types,
 };

@@ -70,6 +70,7 @@ data class CampusSceneData(
     val experimental: List<Shape> = emptyList(),
     val meshes: List<Mesh> = emptyList(),
     val details: Map<String, Detail> = emptyMap(),
+    val indoors: Map<String, IndoorPlan> = emptyMap(),
 ) {
     @Serializable
     data class Shape(
@@ -95,6 +96,51 @@ data class CampusSceneData(
         val text: String,
         val height: Double = 0.0,
     )
+
+    @Serializable
+    data class IndoorPlan(
+        val placeId: String,
+        val floorHeight: Double,
+        val wallHeight: Double,
+        val shellHeight: Double,
+        val shellCutHeight: Double,
+        val center: List<Double>,
+        val span: List<Double>,
+        val floors: List<Floor>,
+    ) {
+        @Serializable
+        data class Corridor(
+            val id: String,
+            val name: String,
+            val anchor: List<Double>,
+            val ring: List<List<Double>>,
+        )
+
+        @Serializable
+        data class Space(
+            val id: String,
+            val name: String,
+            val shortName: String? = null,
+            val category: String,
+            val categoryName: String,
+            val anchor: List<Double>,
+            val ring: List<List<Double>>,
+        ) {
+            val displayName: String get() = shortName ?: name
+        }
+
+        @Serializable
+        data class Floor(
+            val level: Int,
+            val code: String,
+            val name: String,
+            val outline: List<List<Double>>,
+            val corridors: List<Corridor> = emptyList(),
+            val spaces: List<Space> = emptyList(),
+        )
+
+        val lowestFloor: Floor? get() = floors.minByOrNull { it.level }
+    }
 }
 
 data class CampusCamera(
@@ -109,10 +155,14 @@ data class CampusCamera(
 
     fun facingNorth(): CampusCamera = copy(bearing = kotlin.math.round(bearing / 360.0) * 360.0)
 
-    fun constrained(mode: CampusMapMode, fitScale: Double): CampusCamera = copy(
+    fun constrained(
+        mode: CampusMapMode,
+        fitScale: Double,
+        minScaleDivisor: Double = 10.0,
+    ): CampusCamera = copy(
         x = x.coerceIn(-600.0, 600.0),
         z = z.coerceIn(-870.0, 870.0),
-        scale = scale.coerceIn(max(20.0, fitScale / 10.0), max(100.0, fitScale * 1.5)),
+        scale = scale.coerceIn(max(20.0, fitScale / minScaleDivisor), max(100.0, fitScale * 1.5)),
         pitch = pitch.coerceIn(0.0, mode.maximumPitch),
     )
 }
@@ -402,4 +452,54 @@ object CampusMapPalette {
             ((luma + (b - luma) * 0.85f) * 0.48f + 0.06f).coerceIn(0f, 1f),
         )
     }
+}
+
+object CampusIndoorPalette {
+    val deckLight = CampusGeometry.parseHexColor("#ebe3d5")
+    val deckDark = CampusGeometry.parseHexColor("#353b32")
+    val corridorLight = CampusGeometry.parseHexColor("#f8f1e5")
+    val corridorDark = CampusGeometry.parseHexColor("#4e4e40")
+    val wallLight = CampusGeometry.parseHexColor("#c9bca7")
+    val wallDark = CampusGeometry.parseHexColor("#605c4b")
+    val wallCapLight = CampusGeometry.parseHexColor("#fbf2de")
+    val wallCapDark = CampusGeometry.parseHexColor("#8e8771")
+    val shellLight = CampusGeometry.parseHexColor("#ded0b4")
+    val shellDark = CampusGeometry.parseHexColor("#615b4c")
+    val shellCapLight = CampusGeometry.parseHexColor("#f2e6cc")
+    val shellCapDark = CampusGeometry.parseHexColor("#8c8067")
+    val sectionLight = CampusGeometry.parseHexColor("#b8844c")
+    val sectionDark = CampusGeometry.parseHexColor("#d4a263")
+    val frameLight = CampusGeometry.parseHexColor("#9b896f")
+    val frameDark = CampusGeometry.parseHexColor("#aaa084")
+    val highlightLight = CampusGeometry.parseHexColor("#78ac85")
+    val highlightDark = CampusGeometry.parseHexColor("#609a72")
+
+    private val roomsLight = mapOf(
+        "classroom" to "#c9dfba",
+        "office" to "#cbdadf",
+        "meeting" to "#e2d3e7",
+        "hall" to "#e9dbc4",
+        "service" to "#efdcad",
+        "elevator" to "#c8d3d3",
+        "stair" to "#e5cea9",
+        "restroom" to "#bededa",
+        "storage" to "#dcd4c8",
+        "other" to "#dcdad0",
+    ).mapValues { CampusGeometry.parseHexColor(it.value) }
+
+    private val roomsDark = mapOf(
+        "classroom" to "#385744",
+        "office" to "#354d55",
+        "meeting" to "#51455b",
+        "hall" to "#55503d",
+        "service" to "#5c4d35",
+        "elevator" to "#3e5052",
+        "stair" to "#544632",
+        "restroom" to "#34534f",
+        "storage" to "#45463d",
+        "other" to "#414742",
+    ).mapValues { CampusGeometry.parseHexColor(it.value) }
+
+    fun roomLight(category: String): FloatArray = roomsLight[category] ?: roomsLight.getValue("other")
+    fun roomDark(category: String): FloatArray = roomsDark[category] ?: roomsDark.getValue("other")
 }

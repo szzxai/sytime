@@ -80,6 +80,13 @@
 .wiki-material .wiki-contributors .user-line {
   margin-bottom: 0.75em;
 }
+.wiki-material .md-typeset .avatar img {
+  height: 100%;
+}
+.wiki-material .md-typeset .title-badge .icon {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
 .wiki-material .wiki-pagination {
   display: flex;
   justify-content: space-between;

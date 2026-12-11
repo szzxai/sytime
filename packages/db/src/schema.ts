@@ -375,6 +375,19 @@ export const shops = sqliteTable(
     dianping_url: text('dianping_url')
       .notNull()
       .default(sql`''`),
+    amap_poi_id: text('amap_poi_id')
+      .notNull()
+      .default(sql`''`),
+    source: text('source')
+      .notNull()
+      .default(sql`'community'`),
+    status: text('status')
+      .notNull()
+      .default(sql`'active'`),
+    status_note: text('status_note')
+      .notNull()
+      .default(sql`''`),
+    last_verified_at: integer('last_verified_at'),
     type: text('type').notNull(),
     lat: real('lat').notNull(),
     lng: real('lng').notNull(),
@@ -412,7 +425,38 @@ export const shops = sqliteTable(
     index('idx_shops_metro').on(table.metro_distance_m),
     index('idx_shops_east').on(table.east_gate_distance_m),
     index('idx_shops_north').on(table.north_gate_distance_m),
+    index('idx_shops_status').on(table.status),
     uniqueIndex('idx_shops_name').on(table.name),
+    uniqueIndex('idx_shops_amap_poi')
+      .on(table.amap_poi_id)
+      .where(sql`amap_poi_id <> ''`),
+  ],
+);
+
+export const shopReports = sqliteTable(
+  'shop_reports',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    shop_id: integer('shop_id').notNull(),
+    user_id: integer('user_id').notNull(),
+    reason_type: text('reason_type').notNull(),
+    note: text('note')
+      .notNull()
+      .default(sql`''`),
+    status: text('status')
+      .notNull()
+      .default(sql`'open'`),
+    handled_by: integer('handled_by'),
+    handled_at: integer('handled_at'),
+    created_at: integer('created_at')
+      .notNull()
+      .default(sql`(strftime('%s','now'))`),
+  },
+  (table) => [
+    index('idx_shop_reports_shop').on(table.shop_id, table.status),
+    index('idx_shop_reports_status').on(table.status, table.created_at),
+    check('shop_reports_reason_check', sql`reason_type IN ('closed','relocated','info_error')`),
+    check('shop_reports_status_check', sql`status IN ('open','resolved','dismissed')`),
   ],
 );
 
@@ -644,6 +688,7 @@ export const users = sqliteTable(
       .default(sql`0`),
     first_login_at: integer('first_login_at'),
     last_login_at: integer('last_login_at'),
+    last_visit_at: integer('last_visit_at'),
     show_role: integer('show_role')
       .notNull()
       .default(sql`1`),

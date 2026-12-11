@@ -93,6 +93,12 @@ async function audit(page, name) {
 try {
   const student = await account('wiki_student', 'student');
   const admin = await account('wiki_staff', 'admin');
+  const wikiTitle = await api(`/api/admin/users/${student.user.id}/titles/custom`, admin.token, {
+    name: '校园百科达人',
+    hue: 'wisteria',
+    description: '测试 Wiki 贡献者头衔尺寸',
+  });
+  await api('/api/user/title', student.token, { title_id: wikiTitle.title.id }, 'PUT');
   const top = await api('/api/admin/wiki/folders', admin.token, { name: '校园生活' });
   const folder = await api('/api/admin/wiki/folders', admin.token, {
     name: '图书馆',
@@ -294,6 +300,28 @@ try {
       check(
         await page.getByRole('status').filter({ hasText: '已复制到剪贴板' }).isVisible(),
         'Material copy feedback',
+      );
+      const badgeMetrics = await page
+        .locator('.wiki-contributors .title-badge')
+        .first()
+        .evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const iconRect = el.querySelector('.icon')?.getBoundingClientRect();
+          return {
+            height: rect.height,
+            iconWidth: iconRect?.width || 0,
+            iconHeight: iconRect?.height || 0,
+          };
+        });
+      check(
+        badgeMetrics.height > 16 &&
+          badgeMetrics.height <= 32 &&
+          badgeMetrics.iconWidth > 8 &&
+          badgeMetrics.iconWidth <= 18 &&
+          badgeMetrics.iconHeight > 8 &&
+          badgeMetrics.iconHeight <= 18 &&
+          Math.abs(badgeMetrics.iconWidth - badgeMetrics.iconHeight) < 1,
+        `Wiki contributor title badge stays compact (${width} ${theme}): ${JSON.stringify(badgeMetrics)}`,
       );
       await audit(page, `article ${width} ${theme}`);
       await page.screenshot({
@@ -725,13 +753,12 @@ try {
   await recoveryPage.getByText('审核说明：请补充具体夜间开放时间段').waitFor();
 
   // Revise and resubmit the recovered edit
-  await recoverInput.fill(
-    latestEntry.markdown + '\n\n夜间开放时间：18:30–21:00。\n',
-  );
+  await recoverInput.fill(latestEntry.markdown + '\n\n夜间开放时间：18:30–21:00。\n');
   await recoveryPage.getByRole('button', { name: '提交审核 (1)', exact: true }).click();
   await recoveryPage.locator('.wiki-submit-dialog[open]').waitFor();
   check(
-    (await recoveryPage.getByLabel('附言 / 编辑摘要（必填）').inputValue()) === '尝试补充夜间开放说明',
+    (await recoveryPage.getByLabel('附言 / 编辑摘要（必填）').inputValue()) ===
+      '尝试补充夜间开放说明',
     'previous edit summary restored into commit note',
   );
   await recoveryPage.getByLabel('附言 / 编辑摘要（必填）').fill('补充具体夜间开放时间段');

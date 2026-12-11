@@ -40,6 +40,9 @@ struct CampusView: View {
   @State private var query = ""
   @State private var category = ""
   @State private var selected: CampusPlace?
+  @State private var selectedFloorLevel: Int?
+  @State private var selectedRoom: CampusSceneData.IndoorPlan.Space?
+  @State private var sheetDetent: PresentationDetent = .medium
   @State private var directory = false
   @State private var floatingDirectoryOpen = true
   @State private var reset = 0
@@ -50,6 +53,27 @@ struct CampusView: View {
   private var places: [CampusPlace] {
     CampusCatalog.bundled?.places.filter { $0.matches(query, category: category) } ?? []
   }
+  private var activeIndoorPlan: CampusSceneData.IndoorPlan? {
+    guard let selected, mode != .experimental else { return nil }
+    return CampusSceneData.bundled?.indoors?[selected.id]
+  }
+  private var activeIndoorFloor: CampusSceneData.IndoorPlan.Floor? {
+    guard let plan = activeIndoorPlan else { return nil }
+    return plan.floors.first(where: { $0.level == selectedFloorLevel }) ?? plan.lowestFloor
+  }
+  private func selectPlace(_ place: CampusPlace?, wide: Bool) {
+    let plan = place.flatMap { CampusSceneData.bundled?.indoors?[$0.id] }
+    selected = place
+    selectedFloorLevel = plan?.lowestFloor?.level
+    selectedRoom = nil
+    sheetDetent = (plan != nil && mode != .experimental) ? .height(165) : .medium
+    directory = false
+    if wide && place != nil {
+      withAnimation(.spring(duration: 0.28)) {
+        floatingDirectoryOpen = true
+      }
+    }
+  }
   var body: some View {
     GeometryReader { geometry in
       let wide = geometry.size.width >= 760
@@ -58,17 +82,12 @@ struct CampusView: View {
         // Map fills the entire content area, including behind the floating left panel on iPad
         CampusAtlas(
           places: places, selected: selected?.id, mode: mode, isDark: colorScheme == .dark,
+          indoorFloorLevel: activeIndoorFloor?.level, selectedRoomID: selectedRoom?.id,
           reset: reset, zoomCommand: zoomCommand, northCommand: northCommand,
-          pitchCommand: pitchCommand
-        ) {
-          selected = $0
-          directory = false
-          if wide {
-            withAnimation(.spring(duration: 0.28)) {
-              floatingDirectoryOpen = true
-            }
-          }
-        }
+          pitchCommand: pitchCommand,
+          onSelect: { selectPlace($0, wide: wide) },
+          onSelectRoom: { selectedRoom = $0 }
+        )
         .ignoresSafeArea(edges: .bottom)
       }
       .overlay(alignment: .topLeading) {
@@ -99,42 +118,62 @@ struct CampusView: View {
             .transition(.opacity)
           }
         } else {
-          modePicker
-            .padding()
+          VStack(alignment: .leading, spacing: 8) {
+            modePicker
+            if let floor = activeIndoorFloor, let place = selected {
+              indoorStatusBadges(place: place, floor: floor)
+            }
+          }
+          .padding()
         }
       }
       .overlay(alignment: .topTrailing) {
         if wide {
-          modePicker
-            .padding(.trailing, 16)
-            .padding(.top, 14)
+          VStack(alignment: .trailing, spacing: 8) {
+            modePicker
+            if let floor = activeIndoorFloor, let place = selected {
+              indoorStatusBadges(place: place, floor: floor)
+            }
+          }
+          .padding(.trailing, 16)
+          .padding(.top, 14)
         }
       }
       .overlay(alignment: .trailing) {
-        VStack(spacing: 14) {
-          Button("放大地图", systemImage: "plus.magnifyingglass") { zoomCommand += 1 }.labelStyle(
-            .iconOnly)
-          Button("缩小地图", systemImage: "minus.magnifyingglass") { zoomCommand -= 1 }.labelStyle(
-            .iconOnly)
-          Button("朝北查看", systemImage: "location.north.line") { northCommand += 1 }
-            .labelStyle(.iconOnly)
-          if mode != .flat {
-            Button("调整地图俯仰", systemImage: "view.3d") { pitchCommand += 1 }
-              .labelStyle(.iconOnly)
+        HStack(alignment: .center, spacing: 10) {
+          if let plan = activeIndoorPlan, let active = activeIndoorFloor {
+            floorRail(plan: plan, active: active)
+              .transition(.opacity.combined(with: .scale(scale: 0.94)))
           }
-          Button("回到校园全景", systemImage: "arrow.up.left.and.arrow.down.right") {
-            selected = nil
-            reset += 1
-          }.labelStyle(.iconOnly)
-        }.padding().sytimeGlassSurface(in: .capsule).padding()
+          VStack(spacing: 14) {
+            Button("放大地图", systemImage: "plus.magnifyingglass") { zoomCommand += 1 }.labelStyle(
+              .iconOnly)
+            Button("缩小地图", systemImage: "minus.magnifyingglass") { zoomCommand -= 1 }.labelStyle(
+              .iconOnly)
+            Button("朝北查看", systemImage: "location.north.line") { northCommand += 1 }
+              .labelStyle(.iconOnly)
+            if mode != .flat {
+              Button("调整地图俯仰", systemImage: "view.3d") { pitchCommand += 1 }
+                .labelStyle(.iconOnly)
+            }
+            Button("回到校园全景", systemImage: "arrow.up.left.and.arrow.down.right") {
+              selectPlace(nil, wide: wide)
+              reset += 1
+            }.labelStyle(.iconOnly)
+          }.padding().sytimeGlassSurface(in: .capsule)
+        }
+        .padding()
+        .animation(.easeInOut(duration: 0.2), value: activeIndoorPlan?.placeId)
       }
       .overlay(alignment: wide ? .bottomTrailing : .bottomLeading) {
-        Text(mode == .flat ? "单指拖动 · 双指缩放与旋转" : "单指拖动 · 双指缩放、旋转与上下调角度")
-          .font(.caption2)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 10)
-          .sytimeGlassSurface(in: .rect(cornerRadius: 16))
-          .padding(16)
+        if wide || selected == nil {
+          Text(mode == .flat ? "单指拖动 · 双指缩放与旋转" : "单指拖动 · 双指缩放、旋转与上下调角度")
+            .font(.caption2)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .sytimeGlassSurface(in: .rect(cornerRadius: 16))
+            .padding(16)
+        }
       }
       .toolbar {
         if !wide {
@@ -145,7 +184,7 @@ struct CampusView: View {
       }
       .sheet(isPresented: $directory) {
         NavigationStack {
-          compactDirectoryList.navigationTitle("地点目录").toolbar {
+          compactDirectoryList(wide: wide).navigationTitle("地点目录").toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("完成") { directory = false } }
           }
         }.presentationDetents([.medium, .large])
@@ -153,7 +192,7 @@ struct CampusView: View {
       .sheet(
         item: Binding(
           get: { wide ? nil : selected },
-          set: { if !wide { selected = $0 } }
+          set: { if !wide { selectPlace($0, wide: wide) } }
         )
       ) { place in
         NavigationStack {
@@ -161,19 +200,106 @@ struct CampusView: View {
             .navigationTitle(place.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-              ToolbarItem(placement: .confirmationAction) { Button("完成") { selected = nil } }
+              ToolbarItem(placement: .confirmationAction) {
+                Button("完成") { selectPlace(nil, wide: wide) }
+              }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(
+          activeIndoorPlan != nil ? [.height(165), .medium, .large] : [.medium, .large],
+          selection: $sheetDetent
+        )
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
       }
     }
     .navigationTitle("校园地图").navigationBarTitleDisplayMode(.inline)
     .onChange(of: query) { _, _ in
-      if let selected, !places.contains(where: { $0.id == selected.id }) { self.selected = nil }
+      if let selected, !places.contains(where: { $0.id == selected.id }) {
+        selectPlace(nil, wide: false)
+      }
     }
     .onChange(of: category) { _, _ in
-      if let selected, !places.contains(where: { $0.id == selected.id }) { self.selected = nil }
+      if let selected, !places.contains(where: { $0.id == selected.id }) {
+        selectPlace(nil, wide: false)
+      }
+    }
+    .onChange(of: mode) { _, newMode in
+      if newMode == .experimental {
+        selectedRoom = nil
+        if sheetDetent == .height(165) { sheetDetent = .medium }
+      } else if activeIndoorPlan != nil {
+        if selectedFloorLevel == nil {
+          selectedFloorLevel = activeIndoorPlan?.lowestFloor?.level
+        }
+      }
+    }
+  }
+
+  private func floorRail(plan: CampusSceneData.IndoorPlan, active: CampusSceneData.IndoorPlan.Floor)
+    -> some View
+  {
+    let ordered = plan.floors.sorted { $0.level > $1.level }
+    return VStack(spacing: 4) {
+      ForEach(ordered) { floor in
+        let isActive = floor.level == active.level
+        Button {
+          selectedFloorLevel = floor.level
+          selectedRoom = nil
+        } label: {
+          Text(floor.code)
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .frame(width: 40, height: 40)
+            .background(isActive ? Color.accentColor : Color.clear, in: Circle())
+            .foregroundStyle(
+              isActive
+                ? (colorScheme == .dark ? Color(red: 0, green: 0.22, blue: 0.11) : .white)
+                : .primary
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(floor.code) \(floor.name)")
+        .accessibilityAddTraits(isActive ? [.isSelected] : [])
+      }
+    }
+    .padding(5)
+    .sytimeGlassSurface(in: .capsule)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("campus-floor-rail")
+  }
+
+  private func indoorStatusBadges(place: CampusPlace, floor: CampusSceneData.IndoorPlan.Floor)
+    -> some View
+  {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        Text(place.name)
+          .font(.caption.weight(.semibold))
+        Divider().frame(height: 12)
+        Text("\(floor.code) \(floor.name)")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 7)
+      .sytimeGlassSurface(in: Capsule())
+
+      if let room = selectedRoom {
+        HStack(spacing: 6) {
+          Text("\(floor.code) · \(room.name) · \(room.categoryName)")
+            .font(.caption)
+            .lineLimit(1)
+          Button("清除房间选中", systemImage: "xmark.circle.fill") {
+            selectedRoom = nil
+          }
+          .labelStyle(.iconOnly)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .sytimeGlassSurface(in: Capsule())
+      }
     }
   }
 
@@ -193,7 +319,7 @@ struct CampusView: View {
       if let place = selected {
         HStack(spacing: 8) {
           Button {
-            withAnimation(.easeInOut(duration: 0.2)) { selected = nil }
+            withAnimation(.easeInOut(duration: 0.2)) { selectPlace(nil, wide: true) }
           } label: {
             Label("地点目录", systemImage: "chevron.left")
               .font(.subheadline.weight(.medium))
@@ -202,7 +328,7 @@ struct CampusView: View {
           .foregroundStyle(.tint)
           Spacer()
           Button("关闭地点详情", systemImage: "xmark.circle.fill") {
-            withAnimation(.easeInOut(duration: 0.2)) { selected = nil }
+            withAnimation(.easeInOut(duration: 0.2)) { selectPlace(nil, wide: true) }
           }
           .labelStyle(.iconOnly)
           .font(.title3)
@@ -274,7 +400,7 @@ struct CampusView: View {
                 .textFieldStyle(.plain)
                 .submitLabel(.search)
                 .onSubmit {
-                  if let first = places.first { selected = first }
+                  if let first = places.first { selectPlace(first, wide: true) }
                 }
               if !query.isEmpty {
                 Button("清除搜索", systemImage: "xmark.circle.fill") {
@@ -339,7 +465,7 @@ struct CampusView: View {
             LazyVStack(spacing: 0) {
               ForEach(places) { place in
                 Button {
-                  withAnimation(.easeInOut(duration: 0.2)) { selected = place }
+                  withAnimation(.easeInOut(duration: 0.2)) { selectPlace(place, wide: true) }
                 } label: {
                   HStack(spacing: 10) {
                     Image(
@@ -409,6 +535,15 @@ struct CampusView: View {
           .subheadline
         ).foregroundStyle(.secondary)
         if let alias = place.alias { Text("又名：\(alias)").font(.footnote) }
+        if let floor = activeIndoorFloor {
+          Label(
+            selectedRoom.map { "\(floor.code) · \($0.name)（\($0.categoryName)）" }
+              ?? "当前楼层：\(floor.code) \(floor.name)（点击地图空间可查看详情）",
+            systemImage: "square.stack.3d.up"
+          )
+          .font(.footnote)
+          .foregroundStyle(.tint)
+        }
       }
       if mode == .experimental, let detail = CampusSceneData.bundled?.details[place.id] {
         Section("实验性建筑细节") {
@@ -432,7 +567,7 @@ struct CampusView: View {
     }
   }
 
-  private var compactDirectoryList: some View {
+  private func compactDirectoryList(wide: Bool) -> some View {
     List {
       Section {
         Picker("地点分类", selection: $category) {
@@ -453,7 +588,7 @@ struct CampusView: View {
       ForEach(places) { place in
         Button {
           directory = false
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { selected = place }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { selectPlace(place, wide: wide) }
         } label: {
           HStack {
             Image(
@@ -472,8 +607,7 @@ struct CampusView: View {
     }.searchable(text: $query, prompt: "寻找校园里的一个地方")
       .onSubmit(of: .search) {
         if let first = places.first {
-          selected = first
-          directory = false
+          selectPlace(first, wide: wide)
         }
       }
   }

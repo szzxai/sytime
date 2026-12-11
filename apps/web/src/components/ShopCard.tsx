@@ -1,10 +1,11 @@
 import { SiteLink } from './SiteLink';
-import type { Shop } from '@sytime/shared';
+import { shopStatusLabels, type Shop } from '@sytime/shared';
 import { distance } from '../lib/api';
 import { CollectButton } from './Collections';
 import { shopHue } from './ShopMap';
 import { Icon } from './ui';
 export function ShopCard({ shop, collect = true }: { shop: Shop; collect?: boolean }) {
+  const status = shop.status || 'active';
   return (
     <article className="card card--interactive shop">
       <div className="shop__top">
@@ -13,9 +14,16 @@ export function ShopCard({ shop, collect = true }: { shop: Shop; collect?: boole
             {shop.name}
           </SiteLink>
         </h2>
-        <span className="tag" data-hue={shopHue(shop.type)}>
-          {shop.type}
-        </span>
+        <div className="row row--sm">
+          {status !== 'active' && (
+            <span className="tag" data-hue={status === 'closed' ? 'vermilion' : 'ochre'}>
+              {shopStatusLabels[status]}
+            </span>
+          )}
+          <span className="tag" data-hue={shopHue(shop.type)}>
+            {shop.type}
+          </span>
+        </div>
       </div>
       <p className="shop__addr">
         <Icon name="map-pin" />
@@ -31,15 +39,19 @@ export function ShopCard({ shop, collect = true }: { shop: Shop; collect?: boole
           <small>距苏州中学本部 · 步行 {shop.campus_walk_min} 分钟</small>
         </span>
       </div>
-      <p className="shop__addr">
-        <Icon name="compass" />
-        <span>
-          最近地铁：{shop.metro_station} {shop.metro_exit}
-          <small>
-            步行 {distance(shop.metro_distance_m)} · {shop.metro_walk_min} 分钟
-          </small>
-        </span>
-      </p>
+      {shop.metro_station && (
+        <p className="shop__addr">
+          <Icon name="compass" />
+          <span>
+            最近地铁：{shop.metro_station} {shop.metro_exit}
+            {shop.metro_distance_m > 0 && (
+              <small>
+                步行 {distance(shop.metro_distance_m)} · {shop.metro_walk_min} 分钟
+              </small>
+            )}
+          </span>
+        </p>
+      )}
       {shop.dianping_url && (
         <SiteLink
           className="shop__dianping"

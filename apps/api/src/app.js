@@ -98,9 +98,9 @@ module.exports = function createApp(root) {
   const db = createDatabase(DB_PATH);
   require('../../../packages/db/src/migrate').migrateDatabase(db, root);
   require('./database')(db);
+  analyticsStore.migrate(db);
   require('./domain/accounts/migrate')(db);
   require('./domain/wiki/store').migrate(db);
-  analyticsStore.migrate(db);
   const UPLOAD_DIR = path.join(root, 'uploads');
   if (!fs.existsSync(UPLOAD_DIR)) {
     fs.mkdirSync(UPLOAD_DIR);
@@ -150,8 +150,8 @@ module.exports = function createApp(root) {
         last === today ? Math.max(previous, 1) : last === shiftDay(today, -1) ? previous + 1 : 1;
       query(
         db,
-        'UPDATE users SET last_login_date = ?, login_streak = ?, first_login_at = COALESCE(first_login_at, ?), last_login_at = CASE WHEN last_login_at IS NULL OR last_login_at < ? THEN ? ELSE last_login_at END WHERE id = ?',
-      ).run(today, streak, ts, ts, ts, userId);
+        'UPDATE users SET last_login_date = ?, login_streak = ?, first_login_at = COALESCE(first_login_at, ?), last_login_at = CASE WHEN last_login_at IS NULL OR last_login_at < ? THEN ? ELSE last_login_at END, last_visit_at = CASE WHEN last_visit_at IS NULL OR last_visit_at < ? THEN ? ELSE last_visit_at END WHERE id = ?',
+      ).run(today, streak, ts, ts, ts, ts, ts, userId);
     }
     // 逐日登录历史供「闲者爱上网」按周末统计；同一自然日只记一条
     query(db, 'INSERT OR IGNORE INTO user_login_days (user_id, day) VALUES (?, ?)').run(
@@ -222,10 +222,11 @@ module.exports = function createApp(root) {
     moderation,
     attachAuthors,
   });
-  mountShopRoutes(app, db, {
+  const { freshness: shopFreshnessService } = mountShopRoutes(app, db, {
     root: root,
     authenticate: checkRole(),
     requirePermission: () => checkRole('student'),
+    requireAdmin: checkRole('admin'),
     moderation,
     hasPermission: (c, perm) => perm === 'shop_create' && isVerifiedStudent(c),
     isVerifiedStudent: isVerifiedStudent,
@@ -260,7 +261,8 @@ module.exports = function createApp(root) {
     ROLE_WEIGHTS,
   });
   require('./routes/map')(app, { root });
+  require('./routes/app-update')(app, { root });
   require('./routes/messages')(app, { requireLogin, db, requirePermission });
   app.notFound((c) => c.json({ error: 'not found' }, 404));
-  return { app, db, menuService };
+  return { app, db, menuService, shopFreshnessService };
 };

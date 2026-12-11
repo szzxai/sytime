@@ -473,7 +473,10 @@ export function ReviewContentShowcase({
         <div className="review-highlight-card">
           <div className="review-highlight-card__top">
             <div>
-              <span className="review-compare__label">推荐新店铺</span>
+              <span className="review-compare__label">
+                推荐新店铺 ·{' '}
+                {payload.source === 'amap_pick' || payload.amap_poi_id ? '高德选店' : '手动录入'}
+              </span>
               <div className="review-highlight-card__title">
                 <strong>{String(payload.name || '')}</strong>
                 {payload.type != null && (
@@ -498,10 +501,26 @@ export function ReviewContentShowcase({
                 <Icon name="map-pin" />
                 {String(payload.metro_station)}
                 {payload.metro_exit ? ` ${payload.metro_exit}` : ''}
-                {payload.metro_distance_m != null ? ` · ${distance(payload.metro_distance_m)}` : ''}
+                {payload.metro_distance_m != null && Number(payload.metro_distance_m) > 0
+                  ? ` · ${distance(payload.metro_distance_m)}`
+                  : ''}
               </span>
             )}
           </div>
+          {Boolean(payload.initial_review && typeof payload.initial_review === 'object') && (
+            <div className="review-quote-box u-mt-3">
+              <div className="row row--sm u-mb-1">
+                <strong>附带首条评价</strong>
+                <Stars
+                  rating={Number((payload.initial_review as Record<string, unknown>).rating)}
+                />
+              </div>
+              <p>
+                {String((payload.initial_review as Record<string, unknown>).content || '').trim() ||
+                  '仅评分，未填写文字评价。'}
+              </p>
+            </div>
+          )}
         </div>
       )}
 

@@ -21,6 +21,24 @@ export const ShopInteractiveMap = (() => {
     return Number.isFinite(lat) && Number.isFinite(lng) ? { lat: lat, lng: lng } : null;
   }
 
+  function normalizeAnchors(anchors) {
+    return (anchors || [])
+      .map(function (raw) {
+        if (!raw || raw.configured === false) return null;
+        var point = pointOf(raw);
+        if (!point) return null;
+        var name = String(raw.name || raw.label || '江苏省苏州中学本部').trim();
+        return {
+          key: String(raw.key || 'campus'),
+          name: name || '江苏省苏州中学本部',
+          shortLabel: raw.key === 'campus' || name.indexOf('苏州中学') >= 0 ? '苏州中学' : name,
+          lat: point.lat,
+          lng: point.lng,
+        };
+      })
+      .filter(Boolean);
+  }
+
   function worldPixel(point, zoom) {
     var size = 256 * Math.pow(2, zoom);
     var lat = Math.max(-85.05112878, Math.min(85.05112878, point.lat));
@@ -234,6 +252,42 @@ export const ShopInteractiveMap = (() => {
       groups.length.toLocaleString('zh-CN') +
       ' 个标记';
     map.zoomLabel.textContent = '缩放 ' + map.zoom;
+    drawAnchors(map);
+  }
+
+  function drawAnchors(map) {
+    if (!map.anchorLayer) return;
+    map.anchorLayer.innerHTML = (map.anchors || [])
+      .map(function (anchor) {
+        var pixel = mapScreenPoint(anchor, map.center, map.zoom);
+        if (pixel.x < -56 || pixel.y < -36 || pixel.x > WIDTH + 56 || pixel.y > HEIGHT + 36) {
+          return '';
+        }
+        var left = ((pixel.x / WIDTH) * 100).toFixed(4) + '%';
+        var top = ((pixel.y / HEIGHT) * 100).toFixed(4) + '%';
+        return (
+          '<button type="button" class="shop-map__campus" style="left:' +
+          left +
+          ';top:' +
+          top +
+          '" data-map-anchor="' +
+          escapeHtml(anchor.key) +
+          '" data-lat="' +
+          anchor.lat.toFixed(6) +
+          '" data-lng="' +
+          anchor.lng.toFixed(6) +
+          '" title="' +
+          escapeHtml(anchor.name) +
+          '" aria-label="' +
+          escapeHtml(anchor.name) +
+          '（学校位置，点击聚焦）">' +
+          '<span class="shop-map__campus-dot" aria-hidden="true"></span>' +
+          '<span class="shop-map__campus-label">' +
+          escapeHtml(anchor.shortLabel) +
+          '</span></button>'
+        );
+      })
+      .join('');
   }
 
   function drawPolygon(map) {
@@ -309,6 +363,7 @@ export const ShopInteractiveMap = (() => {
       initialZoom: Number(center.zoom || 11),
       polygonSource: polygonPointsList,
       shops: config.shops || [],
+      anchors: normalizeAnchors(config.anchors),
       requestId: 0,
       pointers: new Map(),
       gesture: null,
@@ -331,7 +386,7 @@ export const ShopInteractiveMap = (() => {
       '<div class="shop-map__viewport" tabindex="0" aria-label="地图，拖动移动，滚轮或双指缩放" aria-busy="true">' +
       '<div class="shop-map__surface"><img class="shop-static-map__image" alt="" draggable="false">' +
       '<svg class="shop-static-map__area" viewBox="0 0 750 420" preserveAspectRatio="none" aria-hidden="true"><polygon></polygon></svg>' +
-      '<div class="shop-map__markers"></div></div>' +
+      '<div class="shop-map__markers"></div><div class="shop-map__anchors"></div></div>' +
       '<div class="shop-map__loading" role="status">正在载入地图…</div>' +
       '<div class="shop-map__hint">拖动地图 · 滚轮 / 双指缩放</div>' +
       '<div class="shop-map__controls" aria-label="地图控件">' +
@@ -346,6 +401,7 @@ export const ShopInteractiveMap = (() => {
     map.image = el.querySelector('.shop-static-map__image');
     map.polygon = el.querySelector('.shop-static-map__area polygon');
     map.markerLayer = el.querySelector('.shop-map__markers');
+    map.anchorLayer = el.querySelector('.shop-map__anchors');
     map.loading = el.querySelector('.shop-map__loading');
     map.status = el.querySelector('.shop-map__status');
     map.zoomLabel = el.querySelector('.shop-map__zoom-label');
@@ -528,6 +584,16 @@ export const ShopInteractiveMap = (() => {
         event.stopPropagation();
         return;
       }
+      var anchor = event.target.closest('[data-map-anchor]');
+      if (anchor) {
+        event.preventDefault();
+        var aLat = Number(anchor.dataset.lat),
+          aLng = Number(anchor.dataset.lng);
+        if (Number.isFinite(aLat) && Number.isFinite(aLng)) {
+          setView(map, { lat: aLat, lng: aLng }, Math.max(map.zoom, 15));
+        }
+        return;
+      }
       var cluster = event.target.closest('[data-map-cluster]');
       if (cluster) {
         event.preventDefault();
@@ -549,6 +615,10 @@ export const ShopInteractiveMap = (() => {
     map.setShops = function (shops) {
       map.shops = Array.isArray(shops) ? shops : [];
       drawMarkers(map);
+    };
+    map.setAnchors = function (anchors) {
+      map.anchors = normalizeAnchors(anchors);
+      drawAnchors(map);
     };
     map.setView = function (nextCenter, nextZoom) {
       setView(map, nextCenter, nextZoom);

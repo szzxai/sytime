@@ -120,6 +120,8 @@ fun CampusScreen(
     var mapQuery by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
     var selectedPlace by remember { mutableStateOf<CampusPlace?>(null) }
+    var selectedFloorLevel by remember { mutableStateOf<Int?>(null) }
+    var selectedRoom by remember { mutableStateOf<CampusSceneData.IndoorPlan.Space?>(null) }
     var showDirectorySheet by remember { mutableStateOf(false) }
     var showFloatingDirectory by remember { mutableStateOf(true) }
     var mode by remember { mutableStateOf(CampusMapMode.OVERVIEW) }
@@ -128,8 +130,25 @@ fun CampusScreen(
     var northCmd by remember { mutableIntStateOf(0) }
     var pitchCmd by remember { mutableIntStateOf(0) }
     var projectedLabels by remember { mutableStateOf<List<ProjectedPlaceLabel>>(emptyList()) }
+    var projectedIndoorLabels by remember { mutableStateOf<List<ProjectedIndoorLabel>>(emptyList()) }
     var labelFade by remember { mutableStateOf<CampusLabelFade?>(null) }
     var mapViewRef by remember { mutableStateOf<CampusGLMapView?>(null) }
+
+    val activeIndoorPlan = remember(selectedPlace, mode, sceneData) {
+        if (mode == CampusMapMode.EXPERIMENTAL) null
+        else selectedPlace?.id?.let { sceneData?.indoors?.get(it) }
+    }
+    val activeIndoorFloor = remember(activeIndoorPlan, selectedFloorLevel) {
+        activeIndoorPlan?.let { plan ->
+            plan.floors.firstOrNull { it.level == selectedFloorLevel } ?: plan.lowestFloor
+        }
+    }
+    val selectPlace: (CampusPlace?) -> Unit = { place ->
+        selectedPlace = place
+        selectedFloorLevel = place?.id?.let { sceneData?.indoors?.get(it)?.lowestFloor?.level }
+        selectedRoom = null
+        showDirectorySheet = false
+    }
 
     LaunchedEffect(loadAttempt) {
         loadFailed = false
@@ -185,7 +204,15 @@ fun CampusScreen(
     LaunchedEffect(mapPlaces) {
         val current = selectedPlace
         if (current != null && mapPlaces.none { it.id == current.id }) {
-            selectedPlace = null
+            selectPlace(null)
+        }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode == CampusMapMode.EXPERIMENTAL) {
+            selectedRoom = null
+        } else if (selectedFloorLevel == null) {
+            selectedFloorLevel = activeIndoorPlan?.lowestFloor?.level
         }
     }
 
@@ -228,7 +255,11 @@ fun CampusScreen(
                 val activePlace = selectedPlace
                 BottomSheetScaffold(
                     scaffoldState = sheetState,
-                    sheetPeekHeight = if (activePlace != null) 210.dp else 0.dp,
+                    sheetPeekHeight = when {
+                        activePlace == null -> 0.dp
+                        activeIndoorPlan != null -> 144.dp
+                        else -> 210.dp
+                    },
                     sheetSwipeEnabled = activePlace != null,
                     sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     sheetContent = {
@@ -238,9 +269,11 @@ fun CampusScreen(
                                 place = activePlace,
                                 mode = mode,
                                 sceneDetail = sceneData?.details?.get(activePlace.id),
+                                activeIndoorFloor = activeIndoorFloor,
+                                selectedRoom = selectedRoom,
                                 sourcesCatalog = catalog?.sources.orEmpty(),
                                 onLocate = { mapViewRef?.focusPlace(activePlace) },
-                                onClose = { selectedPlace = null },
+                                onClose = { selectPlace(null) },
                             )
                         } else {
                             Spacer(Modifier.height(1.dp))
@@ -255,10 +288,8 @@ fun CampusScreen(
                             factory = { ctx ->
                                 CampusGLMapView(ctx).also { view ->
                                     view.reduceMotion = app.isReduceMotionEnabled()
-                                    view.onSelectPlace = { place ->
-                                        selectedPlace = place
-                                        showDirectorySheet = false
-                                    }
+                                    view.onSelectPlace = { place -> selectPlace(place) }
+                                    view.onSelectRoom = { room -> selectedRoom = room }
                                     view.onLabelsUpdated = { labels, change ->
                                         if (view.reduceMotion || change == CampusLabelChange.PROJECTION) {
                                             labelFade = null
@@ -270,6 +301,9 @@ fun CampusScreen(
                                             )
                                         }
                                         projectedLabels = labels
+                                    }
+                                    view.onIndoorLabelsUpdated = { labels ->
+                                        projectedIndoorLabels = labels
                                     }
                                     view.isLabelInteractive = { id -> labelFade?.isInteractive(id) != false }
                                     view.setScene(compiledScene)
@@ -284,6 +318,8 @@ fun CampusScreen(
                                     selectedId = selectedPlace?.id,
                                     mode = mode,
                                     darkMode = isDark,
+                                    indoorFloorLevel = activeIndoorFloor?.level,
+                                    selectedRoomId = selectedRoom?.id,
                                     resetCmd = resetCmd,
                                     zoomCmd = zoomCmd,
                                     northCmd = northCmd,
@@ -297,7 +333,12 @@ fun CampusScreen(
                             labels = projectedLabels,
                             fade = labelFade,
                             dark = isDark,
-                            onSelect = { selectedPlace = it },
+                            onSelect = { selectPlace(it) },
+                        )
+
+                        CampusIndoorLabels(
+                            labels = projectedIndoorLabels,
+                            dark = isDark,
                         )
 
                         // Floating left places card on wide/tablet screens (Apple Maps style, map visible behind)
@@ -339,7 +380,7 @@ fun CampusScreen(
                                             },
                                             onSelect = {
                                                 mapQuery = query
-                                                selectedPlace = it
+                                                selectPlace(it)
                                             },
                                             onResetFilter = {
                                                 query = ""
@@ -372,65 +413,169 @@ fun CampusScreen(
                             }
                         }
 
-                        // M3 Expressive Connected Mode Switcher (2.5D / 2D / 实验性)
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                            shape = CircleShape,
-                            shadowElevation = 4.dp,
+                        // M3 Expressive Connected Mode Switcher (2.5D / 2D / 实验性) + Indoor status pills
+                        Column(
+                            horizontalAlignment = if (isWide) Alignment.End else Alignment.Start,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .align(if (isWide) Alignment.TopEnd else Alignment.TopStart)
                                 .padding(14.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                                shape = CircleShape,
+                                shadowElevation = 4.dp,
                             ) {
-                                CampusMapMode.entries.forEachIndexed { idx, item ->
-                                    ToggleButton(
-                                        checked = mode == item,
-                                        onCheckedChange = { mode = item },
-                                        shapes = when (idx) {
-                                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                            CampusMapMode.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                        },
-                                        modifier = Modifier.semantics { role = Role.RadioButton },
+                                Row(
+                                    modifier = Modifier.padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                                ) {
+                                    CampusMapMode.entries.forEachIndexed { idx, item ->
+                                        ToggleButton(
+                                            checked = mode == item,
+                                            onCheckedChange = { mode = item },
+                                            shapes = when (idx) {
+                                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                                CampusMapMode.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                            },
+                                            modifier = Modifier.semantics { role = Role.RadioButton },
+                                        ) {
+                                            Text(item.label)
+                                        }
+                                    }
+                                }
+                            }
+                            if (activePlace != null && activeIndoorFloor != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                                    shape = CircleShape,
+                                    shadowElevation = 3.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text(item.label)
+                                        Text(
+                                            text = activePlace.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "${activeIndoorFloor.code} ${activeIndoorFloor.name}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                val room = selectedRoom
+                                if (room != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.95f),
+                                        shape = CircleShape,
+                                        shadowElevation = 3.dp,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = "${activeIndoorFloor.code} · ${room.name} · ${room.categoryName}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            )
+                                            IconButton(
+                                                onClick = { selectedRoom = null },
+                                                modifier = Modifier.size(24.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "清除房间选中",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // Right-edge M3 Expressive VerticalFloatingToolbar for map controls
-                        VerticalFloatingToolbar(
-                            expanded = true,
-                            colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
+                        // Right-edge controls: vertical floor rail beside M3 Expressive VerticalFloatingToolbar
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .padding(end = 14.dp),
                         ) {
-                            IconButton(onClick = { zoomCmd++ }) {
-                                Icon(Icons.Rounded.Add, contentDescription = "放大地图")
-                            }
-                            IconButton(onClick = { zoomCmd-- }) {
-                                Icon(Icons.Rounded.Remove, contentDescription = "缩小地图")
-                            }
-                            IconButton(onClick = { northCmd++ }) {
-                                Icon(Icons.Rounded.Explore, contentDescription = "朝北查看")
-                            }
-                            if (mode != CampusMapMode.FLAT) {
-                                IconButton(onClick = { pitchCmd++ }) {
-                                    Icon(Icons.Rounded.ViewInAr, contentDescription = "调整地图俯仰")
+                            if (activeIndoorPlan != null && activeIndoorFloor != null) {
+                                val orderedFloors = remember(activeIndoorPlan) {
+                                    activeIndoorPlan.floors.sortedByDescending { it.level }
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                                    shape = RoundedCornerShape(24.dp),
+                                    shadowElevation = 4.dp,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        orderedFloors.forEach { floor ->
+                                            val isSelected = floor.level == activeIndoorFloor.level
+                                            Surface(
+                                                onClick = {
+                                                    selectedFloorLevel = floor.level
+                                                    selectedRoom = null
+                                                },
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .semantics { role = Role.RadioButton },
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = floor.code,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            IconButton(
-                                onClick = {
-                                    selectedPlace = null
-                                    resetCmd++
-                                },
+                            VerticalFloatingToolbar(
+                                expanded = true,
+                                colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
                             ) {
-                                Icon(Icons.Rounded.FilterCenterFocus, contentDescription = "回到校园全景")
+                                IconButton(onClick = { zoomCmd++ }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "放大地图")
+                                }
+                                IconButton(onClick = { zoomCmd-- }) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "缩小地图")
+                                }
+                                IconButton(onClick = { northCmd++ }) {
+                                    Icon(Icons.Rounded.Explore, contentDescription = "朝北查看")
+                                }
+                                if (mode != CampusMapMode.FLAT) {
+                                    IconButton(onClick = { pitchCmd++ }) {
+                                        Icon(Icons.Rounded.ViewInAr, contentDescription = "调整地图俯仰")
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectPlace(null)
+                                        resetCmd++
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.FilterCenterFocus, contentDescription = "回到校园全景")
+                                }
                             }
                         }
 
@@ -478,8 +623,7 @@ fun CampusScreen(
                 },
                 onSelect = { place ->
                     mapQuery = query
-                    showDirectorySheet = false
-                    selectedPlace = place
+                    selectPlace(place)
                 },
                 onResetFilter = {
                     query = ""
@@ -623,6 +767,8 @@ private fun CampusPlaceDetailSheet(
     place: CampusPlace,
     mode: CampusMapMode,
     sceneDetail: CampusSceneData.Detail?,
+    activeIndoorFloor: CampusSceneData.IndoorPlan.Floor?,
+    selectedRoom: CampusSceneData.IndoorPlan.Space?,
     sourcesCatalog: Map<String, CampusCatalog.Source>,
     onLocate: () -> Unit,
     onClose: () -> Unit,
@@ -658,6 +804,14 @@ private fun CampusPlaceDetailSheet(
                     Icon(Icons.Rounded.Close, contentDescription = "关闭地点详情")
                 }
             }
+        }
+        if (activeIndoorFloor != null) {
+            Text(
+                text = selectedRoom?.let { "${activeIndoorFloor.code} · ${it.name}（${it.categoryName}）" }
+                    ?: "当前楼层：${activeIndoorFloor.code} ${activeIndoorFloor.name}（点击平面房间可查看详情）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
         if (!place.alias.isNullOrBlank()) {
             Text(

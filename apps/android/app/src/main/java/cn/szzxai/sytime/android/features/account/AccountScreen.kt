@@ -27,11 +27,13 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +65,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import cn.szzxai.sytime.android.core.AppRoute
 import cn.szzxai.sytime.android.core.AppState
+import cn.szzxai.sytime.android.core.AppUpdateStatus
 import cn.szzxai.sytime.android.core.AppearanceMode
 import cn.szzxai.sytime.android.core.PasswordRules
 import cn.szzxai.sytime.android.core.ShopSorting
@@ -78,6 +81,7 @@ import cn.szzxai.sytime.android.ui.components.NativeFormRequest
 import cn.szzxai.sytime.android.ui.components.PersonRow
 import cn.szzxai.sytime.android.ui.components.SytimeSubScreenTopBar
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun AccountScreen(
@@ -206,7 +210,8 @@ fun AccountScreen(
                         AccountNavItem(
                             icon = Icons.Rounded.Settings,
                             title = "设置",
-                            supporting = "主题外观、浏览偏好、账号安全与服务器",
+                            supporting = "主题外观、浏览偏好、应用更新、账号安全与服务器",
+                            badgeText = if (app.updates.hasAvailableUpdate) "新版本" else null,
                             onClick = { onNavigate(AppRoute.Settings) },
                         )
                         HorizontalDivider()
@@ -241,6 +246,8 @@ private fun AccountNavItem(
     title: String,
     supporting: String? = null,
     badgeCount: Int = 0,
+    badgeText: String? = null,
+    loading: Boolean = false,
     onClick: () -> Unit,
 ) {
     ListItem(
@@ -249,8 +256,15 @@ private fun AccountNavItem(
         leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (badgeCount > 0) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else if (badgeCount > 0) {
                     Badge { Text(if (badgeCount > 99) "99+" else badgeCount.toString()) }
+                } else if (!badgeText.isNullOrBlank()) {
+                    Badge { Text(badgeText) }
                 }
                 Icon(Icons.Rounded.ChevronRight, contentDescription = null)
             }
@@ -634,6 +648,80 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            item("app_update") {
+                val updates = app.updates
+                val updateStatus = updates.status
+                val latest = updates.latestRelease
+                val updateSupporting = when (updateStatus) {
+                    is AppUpdateStatus.Checking -> "正在检查更新…"
+                    is AppUpdateStatus.Downloading -> {
+                        val pct = updateStatus.progress?.let { " · ${(it * 100f).roundToInt()}%" }.orEmpty()
+                        "正在下载 ${updateStatus.release.displayVersion}$pct"
+                    }
+                    is AppUpdateStatus.Verifying -> "正在校验 ${updateStatus.release.displayVersion} 安装包…"
+                    is AppUpdateStatus.ReadyToInstall -> "${updateStatus.release.displayVersion} 已下载，点击安装"
+                    is AppUpdateStatus.NeedsInstallPermission -> "${updateStatus.release.displayVersion} 待开启安装权限"
+                    is AppUpdateStatus.Available -> "发现新版本 ${updateStatus.release.displayVersion}（当前 v${updates.cleanCurrentVersionName}）"
+                    else -> if (latest != null) {
+                        "发现新版本 ${latest.displayVersion}（当前 v${updates.cleanCurrentVersionName}）"
+                    } else {
+                        "当前版本 v${updates.cleanCurrentVersionName}"
+                    }
+                }
+                val updateBadge = when (updateStatus) {
+                    is AppUpdateStatus.ReadyToInstall,
+                    is AppUpdateStatus.NeedsInstallPermission,
+                    -> "可安装"
+                    is AppUpdateStatus.Downloading,
+                    is AppUpdateStatus.Verifying,
+                    -> "下载中"
+                    is AppUpdateStatus.Available -> "新版本"
+                    else -> if (latest != null) "新版本" else null
+                }
+                OutlinedCard(shape = MaterialTheme.shapes.extraLarge) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("启动时自动检查更新", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "打开应用时自动检测新版本",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = updates.autoCheckEnabled,
+                                onCheckedChange = { updates.setAutoCheck(it) },
+                            )
+                        }
+                        HorizontalDivider()
+                        AccountNavItem(
+                            icon = Icons.Rounded.SystemUpdate,
+                            title = "检查更新",
+                            supporting = updateSupporting,
+                            badgeText = updateBadge,
+                            loading = updates.isChecking,
+                            onClick = {
+                                when (updateStatus) {
+                                    is AppUpdateStatus.Downloading,
+                                    is AppUpdateStatus.Verifying,
+                                    is AppUpdateStatus.ReadyToInstall,
+                                    is AppUpdateStatus.NeedsInstallPermission,
+                                    -> updates.openDialogIfActive()
+                                    else -> updates.checkForUpdates(manual = true)
+                                }
+                            },
+                        )
                     }
                 }
             }

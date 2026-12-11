@@ -20,6 +20,8 @@ module.exports = function migrateAccounts(db) {
     db.$client.exec('ALTER TABLE users ADD COLUMN first_login_at INTEGER');
   if (!columns.includes('last_login_at'))
     db.$client.exec('ALTER TABLE users ADD COLUMN last_login_at INTEGER');
+  if (!columns.includes('last_visit_at'))
+    db.$client.exec('ALTER TABLE users ADD COLUMN last_visit_at INTEGER');
   db.$client.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS users_sso_subject ON users(sso_issuer,sso_subject)',
   );
@@ -193,6 +195,39 @@ module.exports = function migrateAccounts(db) {
         db,
         "INSERT INTO account_migrations VALUES('user-login-timestamps-v1',unixepoch())",
       ).run();
+    }
+    if (!query(db, "SELECT key FROM account_migrations WHERE key='user-last-visit-v1'").get()) {
+      const hasAnalytics = Boolean(
+        query(
+          db,
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='analytics_events'",
+        ).get(),
+      );
+      if (hasAnalytics) {
+        db.$client.exec(`
+          UPDATE users
+          SET last_visit_at = (
+            SELECT MAX(ts) FROM (
+              SELECT users.last_visit_at AS ts
+              UNION ALL
+              SELECT users.last_login_at AS ts
+              UNION ALL
+              SELECT MAX(created_at) AS ts FROM analytics_events WHERE user_id = users.id
+            )
+            WHERE ts IS NOT NULL
+          )
+          WHERE last_visit_at IS NULL
+            OR last_login_at IS NOT NULL
+            OR EXISTS (SELECT 1 FROM analytics_events WHERE user_id = users.id);
+        `);
+      } else {
+        db.$client.exec(`
+          UPDATE users
+          SET last_visit_at = COALESCE(last_visit_at, last_login_at)
+          WHERE last_visit_at IS NULL AND last_login_at IS NOT NULL;
+        `);
+      }
+      query(db, "INSERT INTO account_migrations VALUES('user-last-visit-v1',unixepoch())").run();
     }
     if (!query(db, "SELECT key FROM account_migrations WHERE key='identity-v3'").get()) {
       const taken = new Set(

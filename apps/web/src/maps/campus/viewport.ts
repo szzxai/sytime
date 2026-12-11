@@ -378,23 +378,33 @@ export async function mountCampus(
   function focusIndoor(duration: number) {
     const plan = activeIndoorPlan();
     if (!plan) return false;
-    const mobile = matchMedia('(max-width: 700px)').matches;
-    const landscape = matchMedia('(max-height: 520px) and (orientation: landscape)').matches;
     const height = host.clientHeight;
     const width = host.clientWidth;
+    const compactWidth = width <= 680;
+    const shortHeight = height <= 460;
+    const rightRailInset = compactWidth
+      ? height <= 440
+        ? 112
+        : 66
+      : Math.min(403, Math.round(width * 0.56));
     const camera = indoorCamera(
       map,
       plan,
       currentMode === '2d' ? 0 : cutawayPitch,
-      mobile && !landscape
-        ? { top: 62, right: 66, bottom: Math.round(height * 0.3) + 70, left: 18 }
+      compactWidth
+        ? {
+            top: width <= 410 ? 96 : 62,
+            right: Math.min(rightRailInset, Math.round(width * 0.38)),
+            bottom: Math.min(Math.round(height * 0.36) + 24, Math.round(height * 0.48)),
+            left: 16,
+          }
         : {
-            top: landscape ? 25 : 48,
-            right: Math.min(landscape ? 404 : 403, Math.round(width * 0.76)),
-            bottom: landscape ? 26 : 54,
-            left: landscape ? 20 : 38,
+            top: shortHeight ? 24 : 48,
+            right: Math.min(shortHeight ? 390 : 403, Math.round(width * 0.56)),
+            bottom: shortHeight ? 22 : 54,
+            left: shortHeight ? 20 : 38,
           },
-      mobile ? 20.2 : 20.6,
+      compactWidth ? 20.2 : 20.6,
     );
     if (camera) {
       overview = false;
@@ -554,8 +564,8 @@ export async function mountCampus(
       select(id);
       if (focusIndoor(650)) return;
       overview = false;
-      const compact = host.clientWidth <= 700;
-      const short = host.clientHeight < 440;
+      const compact = host.clientWidth <= 680;
+      const short = host.clientHeight <= 460;
       if (currentMode !== 'experimental') {
         const shapes = overviewBoundary(id);
         const positions = shapes.flatMap(({ geometry }) =>
@@ -575,15 +585,19 @@ export async function mountCampus(
         map.fitBounds(bounds, {
           bearing: map.getBearing(),
           maxZoom: overviewFocusZoom,
-          padding:
-            !compact || short
-              ? {
-                  top: short ? 35 : 90,
-                  right: Math.min(350, host.clientWidth * 0.52),
-                  bottom: short ? 30 : 70,
-                  left: 45,
-                }
-              : { top: 64, right: 30, bottom: Math.min(host.clientHeight * 0.5, 290), left: 30 },
+          padding: !compact
+            ? {
+                top: short ? 35 : 90,
+                right: Math.min(350, host.clientWidth * 0.5),
+                bottom: short ? 28 : 70,
+                left: 45,
+              }
+            : {
+                top: 60,
+                right: 64,
+                bottom: Math.min(host.clientHeight * 0.46, 260),
+                left: 20,
+              },
           duration: reduced ? 0 : 650,
         });
         return;
@@ -594,8 +608,13 @@ export async function mountCampus(
         bearing: map.getBearing(),
         pitch: 48,
         padding: !compact
-          ? { top: 80, right: 350, bottom: 80, left: 45 }
-          : { top: 55, right: 30, bottom: Math.min(host.clientHeight * 0.5, 260), left: 30 },
+          ? {
+              top: short ? 40 : 80,
+              right: Math.min(350, host.clientWidth * 0.5),
+              bottom: short ? 30 : 80,
+              left: 45,
+            }
+          : { top: 55, right: 64, bottom: Math.min(host.clientHeight * 0.46, 250), left: 20 },
         duration: reduced ? 0 : 700,
       });
     },

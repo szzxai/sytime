@@ -369,7 +369,7 @@ export function MapPage() {
         </div>
       </aside>
       <section
-        className={`survey-scene${indoorFloor ? ' has-indoor-view' : ''}`}
+        className={`survey-scene${selected ? ' has-selection' : ''}${indoorFloor ? ' has-indoor-view' : ''}`}
         aria-label="苏州中学校园立体地图"
         onPointerDownCapture={() => {
           if (directory && innerWidth < 701) setDirectory(false);

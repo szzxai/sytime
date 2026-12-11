@@ -11,7 +11,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withUpload } = require('../../upload');
 const { image } = require('../accounts/moderation');
+const { audit, notifyStaff } = require('../accounts/security');
 const store = require('./store');
+const { createAmapClient, ShopFreshnessService } = require('./amap');
 const { equippedTitleMap } = require('../titles/store');
 function intParam(value) {
   const n = Number(value);
@@ -33,6 +35,14 @@ function mountShopRoutes(app, db, options) {
       };
   const createMinRole = opt.createMinRole || 'student';
   const mapServiceKey = opt.mapServiceKey || '';
+  const requireAdmin = opt.requireAdmin || requireCreate;
+  const amap =
+    opt.amapClient ||
+    createAmapClient({
+      serviceKey: mapServiceKey,
+      fetchImpl: opt.amapFetch,
+    });
+  const freshness = opt.freshnessService || new ShopFreshnessService(db, amap);
   const staticMapCache = new Map();
   // 评价配图：JPG / PNG，2 MB 内，存 uploads/shops
   const REVIEWS_DIR = path.join(root, 'uploads', 'shops');
@@ -59,7 +69,10 @@ function mountShopRoutes(app, db, options) {
       message: error.message || '操作失败，请稍后再试',
     };
     if (error.fields) body.fields = error.fields;
-    if (error.existing_id !== undefined) body.existing_id = error.existing_id;
+    if (error.existing_id !== undefined) {
+      body.existing_id = error.existing_id;
+      body.shop_id = error.existing_id;
+    }
     if (status === 500) console.error('[shops]', error);
     c.res = c.json(body, status);
   }
@@ -181,15 +194,18 @@ function mountShopRoutes(app, db, options) {
     c.res = c.json({
       types: store.types(db),
       total: store.count(db),
+      status_counts: store.statusCounts(db),
       create_min_role: createMinRole,
       can_create: canCreate(c),
       can_interact: canInteract(c),
+      poi_search_configured: !!amap.configured,
       area: { name: config.area.name, text: config.area.text },
       map: {
         js_key: opt.mapKey || '',
         security_code: opt.mapSecurityCode || '',
         key_configured: !!opt.mapKey,
         static_map_configured: !!mapServiceKey,
+        poi_search_configured: !!amap.configured,
         config_file: 'data/shops-config.json',
         center: config.center,
         anchors: Object.keys(config.anchors).map(function (key) {
@@ -211,6 +227,101 @@ function mountShopRoutes(app, db, options) {
   }
   router.get('/shops/meta', authenticate, function (c) {
     meta(c);
+  });
+  router.get('/shops/discover', authenticate, async function (c) {
+    try {
+      const q = String(c.req.query().q || '')
+        .trim()
+        .slice(0, 60);
+      if (!amap.configured) {
+        c.res = c.json({ configured: false, query: q, candidates: [] });
+        return;
+      }
+      if (!q) {
+        c.res = c.json({ configured: true, query: '', candidates: [] });
+        return;
+      }
+      const config = store.loadConfig(root);
+      const raw = await amap.searchPois(q, config);
+      const pendingKeys = new Set(
+        query(
+          db,
+          "SELECT subject_key FROM moderation_requests WHERE kind = 'shop' AND status = 'pending'",
+        )
+          .all()
+          .map(function (row) {
+            return String(row.subject_key || '');
+          }),
+      );
+      const candidates = raw.map(function (item) {
+        const dup = store.findDuplicate(db, {
+          amap_poi_id: item.amap_poi_id,
+          name: item.name,
+        });
+        return Object.assign({}, item, {
+          in_list: !!dup,
+          shop_id: dup ? Number(dup.id) : null,
+          pending: !dup && (pendingKeys.has(item.amap_poi_id) || pendingKeys.has(item.name)),
+        });
+      });
+      c.res = c.json({
+        configured: true,
+        query: q,
+        candidates: candidates,
+      });
+    } catch (error) {
+      fail(c, error);
+    }
+  });
+  router.get('/shops/resolve-poi', requireCreate, async function (c) {
+    try {
+      const q = c.req.query();
+      const lat = Number(q.lat);
+      const lng = Number(q.lng);
+      const amapPoiId = String(q.amap_poi_id || q.poi_id || '').trim();
+      const name = String(q.name || '').trim();
+      const address = String(q.address || '').trim();
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        c.res = c.json({ error: 'invalid coordinates', message: '请提供有效的坐标' }, 422);
+        return;
+      }
+      const config = store.loadConfig(root);
+      const dup = store.findDuplicate(db, { amap_poi_id: amapPoiId, name: name });
+      const insideArea = store.insidePolygon(
+        lat,
+        lng,
+        config && config.area && config.area.polygon,
+      );
+      if (!amap.configured) {
+        c.res = c.json({
+          configured: false,
+          inside_area: insideArea,
+          duplicate_shop_id: dup ? Number(dup.id) : null,
+          address: address,
+        });
+        return;
+      }
+      const resolved = await amap.resolveWalkingEnrichment({ lat: lat, lng: lng }, config, {
+        amap_poi_id: amapPoiId,
+        address: address,
+      });
+      c.res = c.json(
+        Object.assign(
+          { configured: true, duplicate_shop_id: dup ? Number(dup.id) : null },
+          resolved,
+        ),
+      );
+    } catch (error) {
+      fail(c, error);
+    }
+  });
+  router.get('/shops/admin/reports', requireAdmin, function (c) {
+    try {
+      const data = store.listAdminReports(db);
+      c.res = c.json(Object.assign({ poi_search_configured: !!amap.configured }, data));
+    } catch (error) {
+      fail(c, error);
+    }
   });
   router.get('/shops/map-points', function (c) {
     try {
@@ -624,17 +735,154 @@ function mountShopRoutes(app, db, options) {
       message: '评价已删除',
     });
   });
-  router.post('/shops', requireCreate, function (c) {
+  router.post('/shops/:id/report', authenticate, requireVerifiedStudent, function (c) {
     try {
-      const values = store.validate(c.get('body') || {}, store.loadConfig(root)?.area?.polygon);
-      const existing = query(db, 'SELECT id FROM shops WHERE name=?').get(values.name);
-      if (existing) throw new store.ShopError(409, '已有同名店铺', { existing_id: existing.id });
-      const request = opt.moderation.submit(c.get('user'), 'shop', values, values.name);
+      const id = intParam(c.req.param().id);
+      if (id === null) {
+        c.res = c.json({ error: 'shop not found', message: '店铺不存在或已被删除' }, 404);
+        return;
+      }
+      const body = c.get('body') || {};
+      const result = store.createReport(db, id, c.get('user').id, body.reason_type, body.note);
+      const reasonLabel =
+        result.reason_type === 'closed'
+          ? '已停业/关门'
+          : result.reason_type === 'relocated'
+            ? '已搬迁'
+            : '信息有误';
+      notifyStaff(
+        db,
+        '必吃榜店铺状态反馈',
+        `「${result.shop.name}」收到「${reasonLabel}」反馈${result.auto_flagged ? '（已自动标记为疑似停业）' : ''}，请前往管理后台核实。`,
+        { kind: 'shop_report', id: result.id },
+      );
+      c.res = c.json(
+        Object.assign(
+          {
+            ok: true,
+            message: result.auto_flagged
+              ? '感谢反馈，该店铺已标记为疑似停业待核实'
+              : '感谢反馈，管理员将尽快核实该店铺状态',
+          },
+          result,
+        ),
+        201,
+      );
+    } catch (error) {
+      fail(c, error);
+    }
+  });
+  router.patch('/shops/:id/status', requireAdmin, function (c) {
+    try {
+      const id = intParam(c.req.param().id);
+      if (id === null) {
+        c.res = c.json({ error: 'shop not found', message: '店铺不存在或已被删除' }, 404);
+        return;
+      }
+      const before = store.get(db, id);
+      if (!before) {
+        c.res = c.json({ error: 'shop not found', message: '店铺不存在或已被删除' }, 404);
+        return;
+      }
+      const body = c.get('body') || {};
+      const actor = c.get('user');
+      const updated = store.updateStatus(db, id, body.status, body.status_note, actor && actor.id);
+      audit(db, actor.id, actor.id, 'shop.status_updated', {
+        shop_id: id,
+        shop_name: updated.name,
+        before_status: before.status || 'active',
+        after_status: updated.status,
+        status_note: updated.status_note,
+      });
+      c.res = c.json({ ok: true, shop: updated, message: '店铺营业状态已更新' });
+    } catch (error) {
+      fail(c, error);
+    }
+  });
+  router.post('/shops/:id/verify', requireAdmin, async function (c) {
+    try {
+      const id = intParam(c.req.param().id);
+      if (id === null) {
+        c.res = c.json({ error: 'shop not found', message: '店铺不存在或已被删除' }, 404);
+        return;
+      }
+      const actor = c.get('user');
+      const result = await freshness.verifyShop(id);
+      if (result.checked) {
+        audit(db, actor.id, actor.id, 'shop.verified', {
+          shop_id: id,
+          shop_name: result.shop && result.shop.name,
+          alive: result.alive,
+          reason: result.reason,
+        });
+      }
+      c.res = c.json(
+        Object.assign(
+          {
+            ok: true,
+            message: !result.checked
+              ? result.reason
+              : result.alive
+                ? '高德信息核验正常，店铺仍在营业'
+                : result.reason,
+          },
+          result,
+        ),
+      );
+    } catch (error) {
+      fail(c, error);
+    }
+  });
+  router.post('/shops', requireCreate, async function (c) {
+    try {
+      const config = store.loadConfig(root);
+      const rawBody = Object.assign({}, c.get('body') || {});
+      const lat = Number(rawBody.lat);
+      const lng = Number(rawBody.lng);
+      const missingCampusRoute =
+        rawBody.campus_distance_m === undefined ||
+        rawBody.campus_distance_m === null ||
+        String(rawBody.campus_distance_m).trim() === '' ||
+        rawBody.campus_walk_min === undefined ||
+        rawBody.campus_walk_min === null ||
+        String(rawBody.campus_walk_min).trim() === '';
+      if (amap.configured && Number.isFinite(lat) && Number.isFinite(lng) && missingCampusRoute) {
+        const resolved = await amap.resolveWalkingEnrichment({ lat: lat, lng: lng }, config, {
+          amap_poi_id: rawBody.amap_poi_id,
+          address: rawBody.address,
+        });
+        if (resolved.campus_distance_m) rawBody.campus_distance_m = resolved.campus_distance_m;
+        if (resolved.campus_walk_min) rawBody.campus_walk_min = resolved.campus_walk_min;
+        if (!String(rawBody.address || '').trim() && resolved.address) {
+          rawBody.address = resolved.address;
+        }
+        if (!String(rawBody.metro_station || '').trim() && resolved.metro_station) {
+          rawBody.metro_station = resolved.metro_station;
+          rawBody.metro_exit = resolved.metro_exit;
+          rawBody.metro_distance_m = resolved.metro_distance_m;
+          rawBody.metro_walk_min = resolved.metro_walk_min;
+        }
+      }
+      const values = store.validate(rawBody, config && config.area && config.area.polygon);
+      const existing = store.findDuplicate(db, values);
+      if (existing) {
+        throw new store.ShopError(409, '该店铺已在必吃榜中', {
+          existing_id: existing.id,
+          shop_id: existing.id,
+        });
+      }
+      const request = opt.moderation.submit(
+        c.get('user'),
+        'shop',
+        values,
+        values.amap_poi_id || values.name,
+      );
       c.res = c.json(request, request.published ? 201 : 202);
     } catch (error) {
       fail(c, error);
     }
   });
   app.route('/api', router);
+  return { amap, freshness };
 }
 module.exports = { mountShopRoutes };

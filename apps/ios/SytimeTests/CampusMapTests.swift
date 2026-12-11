@@ -23,6 +23,35 @@ final class CampusMapTests: XCTestCase {
       if let id = mesh.place { XCTAssertTrue(ids.contains(id), id) }
     }
     XCTAssertNotNil(scene.details["zhide"])
+    let sanyuanExp = scene.experimental.filter { $0.place == "sanyuan" && $0.building }
+    XCTAssertFalse(sanyuanExp.isEmpty)
+    for shape in sanyuanExp {
+      XCTAssertLessThan(
+        shape.base + shape.height, 46.0,
+        "upper building tiers must export extrusion thickness, not double-stacked heights")
+    }
+    let indoor = try XCTUnwrap(scene.indoors?["sanyuan"])
+    XCTAssertEqual(indoor.floors.map(\.code), ["1F", "3F", "4F"])
+    XCTAssertEqual(indoor.floors.map { $0.spaces.count }, [30, 30, 27])
+  }
+
+  @MainActor func testIndoorBuildingRendersFloorsIn25DAnd2D() throws {
+    let view = AtlasMapView(frame: CGRect(x: 0, y: 0, width: 400, height: 700))
+    view.layoutIfNeeded()
+    let renderer = try XCTUnwrap(view.subviews.compactMap { $0 as? SCNView }.first)
+    let places = try XCTUnwrap(CampusCatalog.bundled).places
+    for mode in [CampusMapMode.overview, .flat] {
+      for level in [1, 3, 4] {
+        view.configure(
+          places, selected: "sanyuan", mode: mode, isDark: false,
+          indoorFloorLevel: level, selectedRoomID: nil,
+          reset: 0, zoom: 0, north: 0, pitch: 0)
+        let image = renderer.snapshot()
+        XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertGreaterThan(image.size.height, 0)
+      }
+    }
+    view.stopMotion()
   }
 
   func testNorthUsesShortestTurnAfterRepeatedRotations() {

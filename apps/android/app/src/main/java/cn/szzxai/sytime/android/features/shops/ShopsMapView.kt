@@ -506,8 +506,8 @@ fun ShopsMapView(
     onSelectShop: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    // Suzhou High School本部 (GCJ-02 -> WGS-84)
-    val campusWgs = remember { Gcj02Converter.toWgs84(31.2989, 120.6227) }
+    // Suzhou High School本部 (GCJ-02 -> WGS-84, matches data/shops-config.json)
+    val campusWgs = remember { Gcj02Converter.toWgs84(31.295509, 120.62238) }
     val gusuCenter = remember { Gcj02Converter.toWgs84(31.317748, 120.597977) }
     val campusUnitX = remember(campusWgs) { lonToUnitX(campusWgs.longitude) }
     val campusUnitY = remember(campusWgs) { latToUnitY(campusWgs.latitude) }
@@ -821,24 +821,7 @@ fun ShopsMapView(
                 }
             }
 
-            // Campus anchor marker (Suzhou High School本部)
-            if (!isSingleMode) {
-                val csx = (size.width * 0.5 + (campusUnitX - centerUnitX) * worldSizePx).toFloat()
-                val csy = (size.height * 0.5 + (campusUnitY - centerUnitY) * worldSizePx).toFloat()
-                if (csx in -60f..(size.width + 60f) && csy in -60f..(size.height + 60f)) {
-                    val cr = 16f * densityFloat
-                    drawCircle(Color.Black.copy(alpha = 0.16f), radius = cr + 1.5f * densityFloat, center = Offset(csx, csy + 2f * densityFloat))
-                    drawCircle(tertiaryColor, radius = cr, center = Offset(csx, csy))
-                    drawCircle(Color.White, radius = cr, center = Offset(csx, csy), style = Stroke(width = 2f * densityFloat))
-                    drawIntoCanvas { canvas ->
-                        val fm = campusTextPaint.fontMetrics
-                        val textY = csy - (fm.ascent + fm.descent) * 0.5f
-                        canvas.nativeCanvas.drawText("苏中", csx, textY, campusTextPaint)
-                    }
-                }
-            }
-
-            // Draw clusters first, then single pins, then selected pin on top
+            // Draw clusters first, then single pins, then campus marker, then selected pin on top
             val marginPx = 64f * densityFloat
             var selectedDrawPos: Pair<ShopMapPoint, Offset>? = null
             var singlePreviewPos: Pair<ShopMapPoint, Offset>? = null
@@ -894,6 +877,23 @@ fun ShopsMapView(
                         val fm = clusterTextPaint.fontMetrics
                         val textY = sy - (fm.ascent + fm.descent) * 0.5f
                         canvas.nativeCanvas.drawText(label, sx, textY, clusterTextPaint)
+                    }
+                }
+            }
+
+            // Campus anchor marker (Suzhou High School本部) kept visible above shop clusters
+            run {
+                val csx = (size.width * 0.5 + (campusUnitX - centerUnitX) * worldSizePx).toFloat()
+                val csy = (size.height * 0.5 + (campusUnitY - centerUnitY) * worldSizePx).toFloat()
+                if (csx in -60f..(size.width + 60f) && csy in -60f..(size.height + 60f)) {
+                    val cr = 16f * densityFloat
+                    drawCircle(Color.Black.copy(alpha = 0.16f), radius = cr + 1.5f * densityFloat, center = Offset(csx, csy + 2f * densityFloat))
+                    drawCircle(tertiaryColor, radius = cr, center = Offset(csx, csy))
+                    drawCircle(Color.White, radius = cr, center = Offset(csx, csy), style = Stroke(width = 2f * densityFloat))
+                    drawIntoCanvas { canvas ->
+                        val fm = campusTextPaint.fontMetrics
+                        val textY = csy - (fm.ascent + fm.descent) * 0.5f
+                        canvas.nativeCanvas.drawText("苏中", csx, textY, campusTextPaint)
                     }
                 }
             }

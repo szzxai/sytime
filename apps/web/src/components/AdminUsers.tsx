@@ -33,9 +33,10 @@ type Account = User & {
   created_at?: number;
   first_login_at?: number | null;
   last_login_at?: number | null;
+  last_visit_at?: number | null;
 };
-function LoginTime({ value }: { value?: number | null }) {
-  if (!value) return <span className="u-muted">未登录</span>;
+function LoginTime({ value, empty = '未登录' }: { value?: number | null; empty?: string }) {
+  if (!value) return <span className="u-muted">{empty}</span>;
   return (
     <time className="admin-time" dateTime={new Date(value * 1000).toISOString()}>
       {formatTime(value)}
@@ -150,7 +151,7 @@ export function AdminUsers() {
                   '角色',
                   '状态',
                   '首次登录',
-                  '最后登录',
+                  '最后访问',
                   '管理操作',
                 ].map((h) => (
                   <th key={h} scope="col">
@@ -190,10 +191,10 @@ export function AdminUsers() {
                     </span>
                   </td>
                   <td data-label="首次登录">
-                    <LoginTime value={u.first_login_at} />
+                    <LoginTime value={u.first_login_at} empty="未登录" />
                   </td>
-                  <td data-label="最后登录">
-                    <LoginTime value={u.last_login_at} />
+                  <td data-label="最后访问">
+                    <LoginTime value={u.last_visit_at ?? u.last_login_at} empty="未访问" />
                   </td>
                   <td data-label="管理操作">
                     {editable(u) ? (

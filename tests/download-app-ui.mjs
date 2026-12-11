@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { LATEST_ANDROID_RELEASE } from '../packages/shared/src/appReleases.ts';
 import fixture from './helpers/app-fixture.cjs';
 import seedAccount from './helpers/seed-account.cjs';
 
@@ -20,14 +21,14 @@ try {
   const dlHtml = await fetch(app.base + '/download');
   check(dlHtml.status === 200, 'download page responds with HTTP 200');
 
-  const apkHead = await fetch(app.base + '/downloads/sytime-android-1.0.3.apk', { method: 'HEAD' });
+  const apkHead = await fetch(app.base + LATEST_ANDROID_RELEASE.href, { method: 'HEAD' });
   check(apkHead.status === 200, 'Android APK responds with HTTP 200');
   check(
     apkHead.headers.get('content-type') === 'application/vnd.android.package-archive',
     'Android APK uses application/vnd.android.package-archive',
   );
   check(
-    (apkHead.headers.get('content-disposition') || '').includes('sytime-android-1.0.3.apk'),
+    (apkHead.headers.get('content-disposition') || '').includes(LATEST_ANDROID_RELEASE.downloadName),
     'Android APK sends attachment Content-Disposition',
   );
 
@@ -150,9 +151,9 @@ try {
       ua: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36',
       viewport: { width: 390, height: 844 },
       theme: 'dark',
-      expectedHref: '/downloads/sytime-android-1.0.3.apk',
+      expectedHref: LATEST_ANDROID_RELEASE.href,
       expectedLabel: '下载 Android 版',
-      download: 'sytime-android-1.0.3.apk',
+      download: LATEST_ANDROID_RELEASE.downloadName,
     },
     {
       name: 'desktop',
@@ -207,7 +208,7 @@ try {
       `dialog includes TestFlight link (${scenario.name})`,
     );
     check(
-      (await page.locator('.download-dialog a[href="/downloads/sytime-android-1.0.3.apk"]').count()) >= 1,
+      (await page.locator(`.download-dialog a[href="${LATEST_ANDROID_RELEASE.href}"]`).count()) >= 1,
       `dialog includes Android APK link (${scenario.name})`,
     );
     await page.addScriptTag({ path: new URL('../node_modules/axe-core/axe.min.js', import.meta.url).pathname });

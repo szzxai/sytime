@@ -70,6 +70,25 @@ export const ShopsMap = (() => {
     return isFinite(lat) && isFinite(lng) ? { lat: lat, lng: lng } : null;
   }
 
+  function normalizeAnchors(anchors) {
+    var list = [];
+    for (var i = 0; i < (anchors || []).length; i += 1) {
+      var raw = anchors[i];
+      if (!raw || raw.configured === false) continue;
+      var pt = pointOf(raw);
+      if (!pt) continue;
+      var name = String(raw.name || raw.label || '江苏省苏州中学本部').trim();
+      list.push({
+        key: String(raw.key || 'campus'),
+        name: name || '江苏省苏州中学本部',
+        shortLabel: raw.key === 'campus' || name.indexOf('苏州中学') >= 0 ? '苏州中学' : name,
+        lat: pt.lat,
+        lng: pt.lng,
+      });
+    }
+    return list;
+  }
+
   function latLng(point) {
     return [point.lng, point.lat];
   }
@@ -353,34 +372,46 @@ export const ShopsMap = (() => {
       markers.setAttribute('role', 'group');
       markers.setAttribute('aria-label', '地图店铺标记');
       var visible = 0;
-      (conf.shops || []).filter(pointOf).forEach(function (shop) {
-        var pt = pixel(shop.lat, shop.lng);
-        if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) return;
-        var marker;
-        if (/^\d+$/.test(String(shop.id))) {
-          marker = document.createElement('a');
-          marker.href = '/shop?id=' + encodeURIComponent(shop.id);
-          marker.setAttribute('aria-label', shop.name + '，' + shop.type + '，查看详情');
-        } else {
-          marker = document.createElement('span');
-          marker.setAttribute('role', 'img');
-          marker.setAttribute('aria-label', shop.name || '苏州中学本部');
-        }
-        marker.className =
-          'shop-static-map__marker' +
-          (String(shop.id).indexOf('anchor-') === 0 ? ' shop-static-map__marker--campus' : '');
-        marker.title = shop.name || '苏州中学本部';
-        marker.style.left = ((pt.x / width) * 100).toFixed(3) + '%';
-        marker.style.top = ((pt.y / height) * 100).toFixed(3) + '%';
-        marker.style.setProperty('--marker-color', M.colorForType(shop.type));
-        marker.innerHTML =
-          '<span aria-hidden="true"></span>' +
-          (/^\d+$/.test(String(shop.id))
-            ? '<span class="sr-only">' + esc(shop.name) + '</span>'
-            : '');
-        markers.appendChild(marker);
-        visible += 1;
+      var anchorItems = normalizeAnchors(conf.anchors).map(function (anchor) {
+        return {
+          id: 'anchor-' + anchor.key,
+          name: anchor.name,
+          type: '学校',
+          lat: anchor.lat,
+          lng: anchor.lng,
+        };
       });
+      (conf.shops || [])
+        .concat(anchorItems)
+        .filter(pointOf)
+        .forEach(function (shop) {
+          var pt = pixel(shop.lat, shop.lng);
+          if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) return;
+          var marker;
+          if (/^\d+$/.test(String(shop.id))) {
+            marker = document.createElement('a');
+            marker.href = '/shop?id=' + encodeURIComponent(shop.id);
+            marker.setAttribute('aria-label', shop.name + '，' + shop.type + '，查看详情');
+          } else {
+            marker = document.createElement('span');
+            marker.setAttribute('role', 'img');
+            marker.setAttribute('aria-label', shop.name || '苏州中学本部');
+          }
+          marker.className =
+            'shop-static-map__marker' +
+            (String(shop.id).indexOf('anchor-') === 0 ? ' shop-static-map__marker--campus' : '');
+          marker.title = shop.name || '苏州中学本部';
+          marker.style.left = ((pt.x / width) * 100).toFixed(3) + '%';
+          marker.style.top = ((pt.y / height) * 100).toFixed(3) + '%';
+          marker.style.setProperty('--marker-color', M.colorForType(shop.type));
+          marker.innerHTML =
+            '<span aria-hidden="true"></span>' +
+            (/^\d+$/.test(String(shop.id))
+              ? '<span class="sr-only">' + esc(shop.name) + '</span>'
+              : '');
+          markers.appendChild(marker);
+          visible += 1;
+        });
       frame.appendChild(markers);
       el.appendChild(frame);
       return { ok: true, markers: visible, map: null, static: true };
@@ -421,6 +452,8 @@ export const ShopsMap = (() => {
       map.__szzxInitialZoom = initialZoom;
       map.__szzxPoints = [];
       map.__szzxMarkers = [];
+      map.__szzxAnchorMarkers = [];
+      map.__szzxAnchors = [];
       map.__szzxRaf = 0;
       map.__szzxDestroyed = false;
       map.__szzxInfoWindow = AMap.InfoWindow
@@ -522,10 +555,14 @@ export const ShopsMap = (() => {
           map.off('complete', scheduleSync);
           if (map.__szzxInfoWindow) map.__szzxInfoWindow.close();
           if (map.__szzxMarkers && map.__szzxMarkers.length) map.remove(map.__szzxMarkers);
+          if (map.__szzxAnchorMarkers && map.__szzxAnchorMarkers.length)
+            map.remove(map.__szzxAnchorMarkers);
         } catch (err) {
           /* ignore */
         }
         map.__szzxMarkers = [];
+        map.__szzxAnchorMarkers = [];
+        map.__szzxAnchors = [];
         map.__szzxPoints = [];
         overlayNodes.forEach(function (node) {
           if (node.parentNode) node.parentNode.removeChild(node);
@@ -695,16 +732,85 @@ export const ShopsMap = (() => {
       }
     },
 
+    _syncAnchors: function (map, anchors) {
+      var AMap = window.AMap;
+      if (!map || !AMap || map.__szzxDestroyed) return;
+      var normalized = normalizeAnchors(anchors);
+      var prev = map.__szzxAnchors || [];
+      var same =
+        prev.length === normalized.length &&
+        prev.every(function (item, idx) {
+          var next = normalized[idx];
+          return (
+            item.key === next.key &&
+            item.name === next.name &&
+            item.lat === next.lat &&
+            item.lng === next.lng
+          );
+        });
+      if (same && (map.__szzxAnchorMarkers || []).length === normalized.length) return;
+      if (map.__szzxAnchorMarkers && map.__szzxAnchorMarkers.length) {
+        try {
+          map.remove(map.__szzxAnchorMarkers);
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      map.__szzxAnchors = normalized;
+      map.__szzxAnchorMarkers = [];
+      if (!normalized.length) return;
+      var markers = normalized.map(function (anchor) {
+        var marker = new AMap.Marker({
+          position: [anchor.lng, anchor.lat],
+          title: anchor.name,
+          anchor: 'center',
+          zIndex: 130,
+          content:
+            '<button type="button" class="shop-map__amap-campus" data-map-anchor="' +
+            esc(anchor.key) +
+            '" aria-label="' +
+            esc(anchor.name) +
+            '（学校位置）">' +
+            '<span class="shop-map__campus-dot" aria-hidden="true"></span>' +
+            '<span class="shop-map__campus-label">' +
+            esc(anchor.shortLabel) +
+            '</span></button>',
+        });
+        marker.on('click', function () {
+          var info =
+            map.__szzxInfoWindow ||
+            new AMap.InfoWindow({
+              offset: new AMap.Pixel(0, -16),
+              autoMove: true,
+              closeWhenClickMap: true,
+            });
+          map.__szzxInfoWindow = info;
+          info.setContent(M.anchorInfoHtml(anchor));
+          info.open(map, marker.getPosition());
+        });
+        return marker;
+      });
+      try {
+        map.add(markers);
+      } catch (err) {
+        /* ignore */
+      }
+      map.__szzxAnchorMarkers = markers;
+    },
+
     /* 更新标记而保留底图与范围。 */
     update: function (map, shops, config) {
+      var conf = config || {};
       if (map && map.__staticInteractiveMap && typeof map.setShops === 'function') {
+        if (conf.anchors !== undefined && typeof map.setAnchors === 'function')
+          map.setAnchors(conf.anchors);
         map.setShops(shops || []);
         return;
       }
       var AMap = window.AMap;
       if (!map || !AMap || map.__szzxDestroyed) return { ok: false, markers: 0 };
-      var conf = config || {};
       if (conf.detail !== undefined) map.__szzxDetail = !!conf.detail;
+      if (conf.anchors !== undefined) M._syncAnchors(map, conf.anchors);
       var prevCount = (map.__szzxPoints || []).length;
       var items = normalizePoints(shops);
       map.__szzxPoints = items;
@@ -761,9 +867,7 @@ export const ShopsMap = (() => {
       var rows = shown
         .map(function (entry) {
           var shop = entry.shop;
-          var href = /^\d+$/.test(String(shop.id))
-            ? '/shop?id=' + encodeURIComponent(shop.id)
-            : '';
+          var href = /^\d+$/.test(String(shop.id)) ? '/shop?id=' + encodeURIComponent(shop.id) : '';
           var inner =
             '<span class="tag" data-hue="' +
             M.hue(shop.type) +
@@ -793,6 +897,16 @@ export const ShopsMap = (() => {
         '</div>' +
         more +
         '</div>'
+      );
+    },
+
+    anchorInfoHtml: function (anchor) {
+      var name = (anchor && anchor.name) || '江苏省苏州中学本部';
+      return (
+        '<div class="map-info map-info--campus"><div class="map-info__head"><span class="tag" data-hue="indigo">学校</span><strong class="map-info__title">' +
+        esc(name) +
+        '</strong></div><div class="map-info__addr">苏州市姑苏区人民路 699 号</div>' +
+        '<div class="map-info__row"><span class="map-info__label">定位说明</span><span class="map-info__value">校园步行距离测算起点</span></div></div>'
       );
     },
 

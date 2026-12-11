@@ -1,5 +1,14 @@
 package cn.szzxai.sytime.android.features.shops
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +43,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
@@ -42,6 +52,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +63,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -103,6 +115,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private object ShopRecommendPrefill {
+    var candidate: JsonValue? = null
+}
+
 @Composable
 fun ShopsScreen(
     app: AppState,
@@ -136,8 +152,35 @@ fun ShopsScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var generation by remember { mutableIntStateOf(0) }
     val shops = remember(data) { data["shops"].array }
+    var discoverCandidates by remember { mutableStateOf<List<JsonValue>>(emptyList()) }
+    var discoverLoading by remember { mutableStateOf(false) }
+    var discoverExpanded by remember { mutableStateOf(false) }
     var mapIndex by remember { mutableStateOf(ShopMapIndex.EMPTY) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(effectiveQuery) {
+        val clean = effectiveQuery.trim()
+        discoverExpanded = false
+        if (clean.length < 2) {
+            discoverCandidates = emptyList()
+            discoverLoading = false
+            return@LaunchedEffect
+        }
+        discoverLoading = true
+        try {
+            val res = app.api.request(
+                SytimeApiClient.path("/api/shops/discover", mapOf("q" to clean)),
+                authenticated = false,
+            )
+            discoverCandidates = res["candidates"].array.filter { !it["in_list"].flag }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            discoverCandidates = emptyList()
+        } finally {
+            discoverLoading = false
+        }
+    }
 
     LaunchedEffect(loadedPath, shops) {
         mapIndex = if (shops.size > 128) {
@@ -401,8 +444,12 @@ fun ShopsScreen(
                                 } else if (shops.isEmpty()) {
                                     item("empty") {
                                         SytimeEmptyState(
-                                            title = "没有匹配的店铺",
-                                            description = "试试其他关键词或清除筛选条件。",
+                                            title = "榜单中暂未找到相关店铺",
+                                            description = if (discoverCandidates.isEmpty()) {
+                                                "试试其他关键词或清除筛选，也可以点击右上角推荐新店铺。"
+                                            } else {
+                                                "可在下方查看高德周边实时候选并一键推荐上榜。"
+                                            },
                                             icon = Icons.Rounded.Storefront,
                                             actionLabel = "清除筛选",
                                             onAction = ::clearAllFilters,
@@ -427,6 +474,100 @@ fun ShopsScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                if (discoverCandidates.isNotEmpty()) {
+                                    val visibleDiscover = if (discoverExpanded) discoverCandidates else discoverCandidates.take(4)
+                                    item("discover_header") {
+                                        Text(
+                                            "高德周边实时候选（按离校由近到远）",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 8.dp),
+                                        )
+                                    }
+                                    items(visibleDiscover, key = { "disc-${it["amap_poi_id"].string}" }) { candidate ->
+                                        OutlinedCard(shape = MaterialTheme.shapes.large) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text(
+                                                            candidate["name"].string,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                        )
+                                                        Text(
+                                                            candidate["type"].string,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                        if (candidate["approx_distance_m"].int > 0) {
+                                                            Text(
+                                                                "约 ${candidate["approx_distance_m"].int} 米",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
+                                                    if (candidate["address"].string.isNotEmpty()) {
+                                                        Text(
+                                                            candidate["address"].string,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                                if (candidate["pending"].flag) {
+                                                    Text(
+                                                        "审核中",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.tertiary,
+                                                    )
+                                                } else {
+                                                    FilledTonalButton(
+                                                        onClick = {
+                                                            if (app.requireAccount(student = true)) {
+                                                                ShopRecommendPrefill.candidate = candidate
+                                                                onNavigate(AppRoute.ShopRecommend)
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Text("推荐上榜")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (discoverCandidates.size > 4) {
+                                        item("discover_toggle") {
+                                            OutlinedButton(
+                                                onClick = { discoverExpanded = !discoverExpanded },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    if (discoverExpanded) "收起较远门店" else "展开其余 ${discoverCandidates.size - 4} 家较远门店",
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if (discoverLoading) {
+                                    item("discover_loading") {
+                                        Text(
+                                            "正在搜索周边实时门店…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
@@ -547,6 +688,21 @@ fun ShopCard(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
+                val status = shop["status"].string
+                if (status == "closed_suspected" || status == "closed") {
+                    Surface(
+                        color = if (status == "closed") MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = if (status == "closed") MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            if (status == "closed") "已停业" else "疑似停业",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -643,6 +799,9 @@ fun ShopDetailScreen(
     var showEditor by remember { mutableStateOf(false) }
     var showCollector by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
+    var reportReason by remember { mutableStateOf("closed") }
+    var reportNote by remember { mutableStateOf("") }
     var likeBusy by remember { mutableStateOf(false) }
 
     // Optimistic like state
@@ -748,6 +907,7 @@ fun ShopDetailScreen(
                                                 app.openExternalUrl(context, url)
                                             },
                                             onOpenDianping = { url -> app.openExternalUrl(context, url) },
+                                            onReport = { if (app.requireAccount(student = true)) showReportDialog = true },
                                         )
                                     }
                                 }
@@ -794,6 +954,7 @@ fun ShopDetailScreen(
                                             app.openExternalUrl(context, url)
                                         },
                                         onOpenDianping = { url -> app.openExternalUrl(context, url) },
+                                        onReport = { if (app.requireAccount(student = true)) showReportDialog = true },
                                     )
                                 }
                                 item("opinions") {
@@ -830,6 +991,57 @@ fun ShopDetailScreen(
                         app = app,
                         shopId = shopId,
                         onDismiss = { showCollector = false },
+                    )
+                }
+
+                if (showReportDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showReportDialog = false },
+                        title = { Text("反馈店铺状态 / 纠错") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SimpleDropdownField(
+                                    label = "问题类型",
+                                    value = reportReason,
+                                    options = listOf(
+                                        "closed" to "已停业 / 关门",
+                                        "relocated" to "已搬迁",
+                                        "info_error" to "信息有误",
+                                    ),
+                                    onValueChange = { reportReason = it },
+                                )
+                                OutlinedTextField(
+                                    value = reportNote,
+                                    onValueChange = { if (it.length <= 200) reportNote = it },
+                                    label = { Text("补充说明（选填）") },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val body = JsonValue.ofObject(
+                                        mapOf(
+                                            "reason_type" to JsonValue.ofString(reportReason),
+                                            "note" to JsonValue.ofString(reportNote.trim()),
+                                        ),
+                                    )
+                                    showReportDialog = false
+                                    scope.launch {
+                                        if (app.act("/api/shops/$shopId/report", method = "POST", body = body, success = "已提交状态反馈，感谢提醒")) {
+                                            reportNote = ""
+                                            loadDetail()
+                                        }
+                                    }
+                                },
+                            ) { Text("提交反馈") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showReportDialog = false }) { Text("取消") }
+                        },
                     )
                 }
 
@@ -873,8 +1085,32 @@ private fun ShopInfoBlocks(
     onCollect: () -> Unit,
     onOpenAmap: () -> Unit,
     onOpenDianping: (String) -> Unit,
+    onReport: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val status = shop["status"].string
+        if (status == "closed_suspected" || status == "closed") {
+            Surface(
+                color = if (status == "closed") MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = if (status == "closed") MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (status == "closed") "已确认停业" else "疑似停业 / 搬迁",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        shop["status_note"].string.ifEmpty {
+                            if (status == "closed") "该店铺已确认停业，历史评价与收藏记录保留查阅。" else "前往前建议先核实营业情况。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
         ElevatedCard(shape = MaterialTheme.shapes.extraLarge) {
             Column(
                 modifier = Modifier
@@ -962,6 +1198,11 @@ private fun ShopInfoBlocks(
                         OutlinedButton(onClick = { onOpenDianping(dpUrl) }) {
                             Text("大众点评")
                         }
+                    }
+                    OutlinedButton(onClick = onReport) {
+                        Icon(Icons.Rounded.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("反馈状态")
                     }
                 }
             }
@@ -1057,11 +1298,124 @@ fun ShopRecommendScreen(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
-    var values by remember { mutableStateOf(mapOf<String, String>()) }
+    val initialCandidate = remember {
+        val c = ShopRecommendPrefill.candidate
+        ShopRecommendPrefill.candidate = null
+        c
+    }
+    var mode by remember { mutableStateOf("search") }
+    var step by remember { mutableIntStateOf(1) }
+    var searchText by remember { mutableStateOf(initialCandidate?.get("name")?.string.orEmpty()) }
+    var candidates by remember { mutableStateOf<List<JsonValue>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var selectedPoi by remember { mutableStateOf<JsonValue?>(initialCandidate) }
+    var pickerExpanded by remember { mutableStateOf(initialCandidate == null) }
+    var showAllCandidates by remember { mutableStateOf(false) }
+    var pickingPoiId by remember { mutableStateOf<String?>(null) }
+    var resolving by remember { mutableStateOf(false) }
+
+    var name by remember { mutableStateOf(initialCandidate?.get("name")?.string.orEmpty()) }
+    var address by remember { mutableStateOf(initialCandidate?.get("address")?.string.orEmpty()) }
+    var type by remember { mutableStateOf(initialCandidate?.get("type")?.string?.ifEmpty { "正餐" } ?: "正餐") }
+    var customType by remember { mutableStateOf("") }
+    var locationNote by remember { mutableStateOf(initialCandidate?.get("location_note")?.string.orEmpty()) }
+    var dianpingUrl by remember { mutableStateOf(initialCandidate?.get("dianping_url")?.string.orEmpty()) }
+    var latText by remember { mutableStateOf(initialCandidate?.get("lat")?.double?.toString().orEmpty()) }
+    var lngText by remember { mutableStateOf(initialCandidate?.get("lng")?.double?.toString().orEmpty()) }
+    var campusDist by remember { mutableStateOf("") }
+    var campusWalk by remember { mutableStateOf("") }
+    var metroStation by remember { mutableStateOf("") }
+    var metroExit by remember { mutableStateOf("") }
+    var metroDist by remember { mutableStateOf("") }
+    var metroWalk by remember { mutableStateOf("") }
+
+    var withReview by remember { mutableStateOf(false) }
+    var reviewRating by remember { mutableIntStateOf(5) }
+    var reviewContent by remember { mutableStateOf("") }
+    var reviewGuests by remember { mutableStateOf("") }
+    var reviewTotal by remember { mutableStateOf("") }
+
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var duplicateShopId by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun resolveRoute(lat: Double, lng: Double, poiId: String, poiName: String, poiAddress: String) {
+        resolving = true
+        error = null
+        duplicateShopId = null
+        scope.launch {
+            try {
+                val res = app.api.request(
+                    SytimeApiClient.path(
+                        "/api/shops/resolve-poi",
+                        mapOf(
+                            "lat" to lat.toString(),
+                            "lng" to lng.toString(),
+                            "amap_poi_id" to poiId,
+                            "name" to poiName,
+                            "address" to poiAddress,
+                        ),
+                    ),
+                )
+                val dup = res["duplicate_shop_id"].int
+                if (dup > 0) {
+                    duplicateShopId = dup
+                    error = "该店铺已在必吃榜中"
+                } else if (!res["inside_area"].flag) {
+                    error = "该位置不在苏州市姑苏区收录范围内"
+                }
+                if (address.isEmpty() && res["address"].string.isNotEmpty()) address = res["address"].string
+                if (res["campus_distance_m"].int > 0) campusDist = res["campus_distance_m"].int.toString()
+                if (res["campus_walk_min"].int > 0) campusWalk = res["campus_walk_min"].int.toString()
+                if (res["metro_station"].string.isNotEmpty()) {
+                    metroStation = res["metro_station"].string
+                    metroExit = res["metro_exit"].string
+                    metroDist = if (res["metro_distance_m"].int > 0) res["metro_distance_m"].int.toString() else ""
+                    metroWalk = if (res["metro_walk_min"].int > 0) res["metro_walk_min"].int.toString() else ""
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "自动测算失败，可手动填写距离"
+            } finally {
+                resolving = false
+            }
+        }
+    }
+
+    fun selectCandidate(candidate: JsonValue) {
+        val cid = candidate["amap_poi_id"].string
+        pickingPoiId = cid
+        selectedPoi = candidate
+        name = candidate["name"].string
+        address = candidate["address"].string
+        type = candidate["type"].string.ifEmpty { "正餐" }
+        customType = ""
+        locationNote = candidate["location_note"].string
+        dianpingUrl = candidate["dianping_url"].string
+        latText = candidate["lat"].double?.toString().orEmpty()
+        lngText = candidate["lng"].double?.toString().orEmpty()
+        campusDist = ""
+        campusWalk = ""
+        metroStation = ""
+        metroExit = ""
+        metroDist = ""
+        metroWalk = ""
+        scope.launch {
+            delay(220L)
+            pickerExpanded = false
+            pickingPoiId = null
+        }
+        val la = candidate["lat"].double ?: return
+        val lo = candidate["lng"].double ?: return
+        resolveRoute(la, lo, cid, name, address)
+    }
+
+    LaunchedEffect(initialCandidate) {
+        val c = initialCandidate ?: return@LaunchedEffect
+        val la = c["lat"].double ?: return@LaunchedEffect
+        val lo = c["lng"].double ?: return@LaunchedEffect
+        resolveRoute(la, lo, c["amap_poi_id"].string, c["name"].string, c["address"].string)
+    }
 
     Scaffold(
         topBar = { SytimeSubScreenTopBar(title = "推荐新店铺", onBack = onBack) },
@@ -1072,30 +1426,40 @@ fun ShopRecommendScreen(
                 .padding(innerPadding),
         ) {
             ApiContent(app = app, path = "/api/shops/meta") { meta, _ ->
-                val existingTypes = meta["types"]["all"].array.map { it.string }
-                val areaText = meta["area"]["text"].string
-                val fields = remember(existingTypes) {
-                    listOf(
-                        FormFieldSpec("name", "店铺名称", maxLength = 80),
-                        FormFieldSpec("address", "道路、门牌号", maxLength = 200),
-                        FormFieldSpec(
-                            "type",
-                            "类型（最多 8 字）",
-                            maxLength = 8,
-                            help = "已有类型：${existingTypes.joinToString("、")}",
-                        ),
-                        FormFieldSpec("lat", "高德纬度 GCJ-02", FormFieldKind.Decimal),
-                        FormFieldSpec("lng", "高德经度 GCJ-02", FormFieldKind.Decimal),
-                        FormFieldSpec("campus_distance_m", "校园步行距离（米）", FormFieldKind.Decimal),
-                        FormFieldSpec("campus_walk_min", "校园步行时间（分钟）", FormFieldKind.Decimal),
-                        FormFieldSpec("metro_station", "地铁站（可选）", required = false),
-                        FormFieldSpec("metro_exit", "地铁出口（可选）", required = false),
-                        FormFieldSpec("metro_distance_m", "地铁步行距离（米，可选）", FormFieldKind.Decimal, required = false),
-                        FormFieldSpec("metro_walk_min", "地铁步行时间（分钟，可选）", FormFieldKind.Decimal, required = false),
-                        FormFieldSpec("location_note", "位置补充（可选）", FormFieldKind.Multiline, required = false, maxLength = 500),
-                        FormFieldSpec("dianping_url", "大众点评链接（可选）", required = false),
-                    )
+                val poiEnabled = meta["poi_search_configured"].flag
+                LaunchedEffect(poiEnabled) {
+                    if (!poiEnabled && initialCandidate == null) mode = "manual"
                 }
+                LaunchedEffect(mode, searchText, poiEnabled) {
+                    if (mode != "search" || !poiEnabled) return@LaunchedEffect
+                    val clean = searchText.trim()
+                    if (clean.isEmpty()) {
+                        candidates = emptyList()
+                        searching = false
+                        return@LaunchedEffect
+                    }
+                    delay(280L)
+                    searching = true
+                    try {
+                        val res = app.api.request(
+                            SytimeApiClient.path("/api/shops/discover", mapOf("q" to clean)),
+                            authenticated = false,
+                        )
+                        candidates = res["candidates"].array
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        candidates = emptyList()
+                    } finally {
+                        searching = false
+                    }
+                }
+
+                val presetTypes = remember(meta) {
+                    val presets = meta["types"]["presets"].array.map { it.string }
+                    presets.ifEmpty { meta["types"]["all"].array.map { it.string } }
+                }
+                val areaText = meta["area"]["text"].string
 
                 Column(
                     modifier = Modifier
@@ -1110,95 +1474,740 @@ fun ShopRecommendScreen(
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         Text(
-                            text = "收录范围：$areaText。请从高德地图核对坐标与步行路线，每位学生每天最多推荐 10 家。",
+                            text = "收录范围：$areaText。搜索选择周边店铺后将自动补全坐标与步行路线；每位学生每天最多推荐 10 家。",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(14.dp),
                         )
                     }
 
-                    NativeFormFields(fields = fields, values = values, onValuesChange = { values = it })
-
-                    val lat = values["lat"]?.toDoubleOrNull()
-                    val lng = values["lng"]?.toDoubleOrNull()
-                    if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-                        Text("位置预览", style = MaterialTheme.typography.titleSmall)
-                        ShopsMapView(
-                            shops = listOf(
-                                JsonValue.ofObject(
-                                    mapOf(
-                                        "id" to JsonValue.ofNumber(0),
-                                        "name" to JsonValue.ofString(values["name"].orEmpty().ifEmpty { "推荐位置" }),
-                                        "lat" to JsonValue.ofNumber(lat),
-                                        "lng" to JsonValue.ofNumber(lng),
-                                    ),
-                                ),
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .clip(MaterialTheme.shapes.medium),
-                        )
+                    if (poiEnabled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = mode == "search",
+                                onClick = {
+                                    mode = "search"
+                                    step = 1
+                                },
+                                label = { Text("搜索周边（推荐）") },
+                            )
+                            FilterChip(
+                                selected = mode == "manual",
+                                onClick = {
+                                    mode = "manual"
+                                    selectedPoi = null
+                                },
+                                label = { Text("手动录入") },
+                            )
+                        }
                     }
 
-                    error?.let { err ->
-                        Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(err, color = MaterialTheme.colorScheme.onErrorContainer)
-                                duplicateShopId?.let { dupId ->
-                                    TextButton(onClick = { onNavigate(AppRoute.Shop(dupId)) }) {
-                                        Text("查看已存在的店铺 #$dupId")
+                    if (mode == "search" && poiEnabled) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                listOf(1 to "找店定位", 2 to "核对信息", 3 to "首评提交").forEach { (idx, label) ->
+                                    val active = step == idx
+                                    val done = step > idx
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Surface(
+                                            color = if (active) MaterialTheme.colorScheme.primary else if (done) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            contentColor = if (active) MaterialTheme.colorScheme.onPrimary else if (done) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            shape = CircleShape,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(22.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    if (done) "✓" else idx.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedContent(
+                            targetState = step,
+                            transitionSpec = {
+                                if (targetState > initialState) {
+                                    (slideInHorizontally { it / 4 } + fadeIn()) togetherWith
+                                        (slideOutHorizontally { -it / 4 } + fadeOut())
+                                } else {
+                                    (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
+                                        (slideOutHorizontally { it / 4 } + fadeOut())
+                                }
+                            },
+                            label = "shop_recommend_wizard",
+                        ) { currentStep ->
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                when (currentStep) {
+                                    1 -> {
+                                        OutlinedTextField(
+                                            value = searchText,
+                                            onValueChange = {
+                                                searchText = it
+                                                pickerExpanded = true
+                                                showAllCandidates = false
+                                            },
+                                            label = { Text("搜索姑苏区周边门店（按离校由近到远）") },
+                                            placeholder = { Text("例如：麦当劳、小姜锅贴、十全街咖啡") },
+                                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (searching) {
+                                            Text("正在搜索周边门店…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        AnimatedVisibility(
+                                            visible = pickerExpanded && candidates.isNotEmpty(),
+                                            enter = expandVertically() + fadeIn(),
+                                            exit = shrinkVertically() + fadeOut(),
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                val shown = if (showAllCandidates) candidates else candidates.take(4)
+                                                shown.forEach { candidate ->
+                                                    val cid = candidate["amap_poi_id"].string
+                                                    val isSelected = selectedPoi?.get("amap_poi_id")?.string == cid
+                                                    val isPicking = pickingPoiId == cid
+                                                    OutlinedCard(shape = MaterialTheme.shapes.medium) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(12.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                Row(
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
+                                                                    Text(candidate["name"].string, style = MaterialTheme.typography.titleSmall)
+                                                                    if (candidate["approx_distance_m"].int > 0) {
+                                                                        Text(
+                                                                            "约 ${candidate["approx_distance_m"].int} 米",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            color = MaterialTheme.colorScheme.primary,
+                                                                        )
+                                                                    }
+                                                                }
+                                                                Text(
+                                                                    "${candidate["type"].string} · ${candidate["address"].string}",
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                            }
+                                                            when {
+                                                                candidate["in_list"].flag && candidate["shop_id"].int > 0 -> {
+                                                                    TextButton(onClick = { onNavigate(AppRoute.Shop(candidate["shop_id"].int)) }) {
+                                                                        Text("已在榜中")
+                                                                    }
+                                                                }
+                                                                candidate["pending"].flag -> {
+                                                                    Text("审核中", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                                                }
+                                                                else -> {
+                                                                    FilledTonalButton(onClick = { selectCandidate(candidate) }) {
+                                                                        Text(if (isPicking) "✓ 已选" else if (isSelected) "已选定" else "选择")
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (candidates.size > 4) {
+                                                    OutlinedButton(
+                                                        onClick = { showAllCandidates = !showAllCandidates },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text(if (showAllCandidates) "收起较远门店" else "展开其余 ${candidates.size - 4} 家较远门店")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        AnimatedVisibility(
+                                            visible = selectedPoi != null,
+                                            enter = expandVertically() + fadeIn(),
+                                            exit = shrinkVertically() + fadeOut(),
+                                        ) {
+                                            ElevatedCard(shape = MaterialTheme.shapes.large) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(14.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text("✓ 已选定门店", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                                        TextButton(onClick = { pickerExpanded = !pickerExpanded }) {
+                                                            Text(if (pickerExpanded) "收起列表" else "重新选择")
+                                                        }
+                                                    }
+                                                    Text(name, style = MaterialTheme.typography.titleMedium)
+                                                    Text(address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    if (resolving) {
+                                                        Text("正在自动测算校园与地铁步行距离…", style = MaterialTheme.typography.bodySmall)
+                                                    } else if (campusDist.isNotEmpty()) {
+                                                        Text("距校步行：$campusDist 米 · 约 $campusWalk 分钟", style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                    if (metroStation.isNotEmpty()) {
+                                                        Text("最近地铁：$metroStation $metroExit · $metroDist 米", style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                    error?.let { err ->
+                                                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                                    }
+                                                    Button(
+                                                        onClick = { step = 2 },
+                                                        enabled = !resolving && duplicateShopId == null && error == null,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text("下一步：核对信息 →")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    2 -> {
+                                        Text("已选门店：$name", style = MaterialTheme.typography.titleSmall)
+                                        SimpleDropdownField(
+                                            label = "店铺类型",
+                                            value = type,
+                                            options = presetTypes.map { it to it } + listOf("__other" to "自定义"),
+                                            onValueChange = { type = it },
+                                        )
+                                        if (type == "__other") {
+                                            OutlinedTextField(
+                                                value = customType,
+                                                onValueChange = { if (it.length <= 8) customType = it },
+                                                label = { Text("自定义类型（最多 8 字）") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        val lat = latText.toDoubleOrNull()
+                                        val lng = lngText.toDoubleOrNull()
+                                        if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                                            Text("位置预览（含学校标注）", style = MaterialTheme.typography.titleSmall)
+                                            ShopsMapView(
+                                                shops = listOf(
+                                                    JsonValue.ofObject(
+                                                        mapOf(
+                                                            "id" to JsonValue.ofNumber(0),
+                                                            "name" to JsonValue.ofString(name.ifEmpty { "推荐位置" }),
+                                                            "lat" to JsonValue.ofNumber(lat),
+                                                            "lng" to JsonValue.ofNumber(lng),
+                                                        ),
+                                                    ),
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(220.dp)
+                                                    .clip(MaterialTheme.shapes.medium),
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = locationNote,
+                                            onValueChange = { if (it.length <= 40) locationNote = it },
+                                            label = { Text("位置补充（选填）") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        OutlinedTextField(
+                                            value = dianpingUrl,
+                                            onValueChange = { dianpingUrl = it },
+                                            label = { Text("大众点评链接（选填）") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedButton(onClick = { step = 1 }, modifier = Modifier.weight(1f)) {
+                                                Text("← 上一步")
+                                            }
+                                            Button(onClick = { step = 3 }, modifier = Modifier.weight(1f)) {
+                                                Text("下一步：首评提交 →")
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        OutlinedCard(shape = MaterialTheme.shapes.large) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text("同时写下我的首条评价（选填）", style = MaterialTheme.typography.titleSmall)
+                                                    Switch(checked = withReview, onCheckedChange = { withReview = it })
+                                                }
+                                                AnimatedVisibility(visible = withReview) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                        SimpleDropdownField(
+                                                            label = "评分",
+                                                            value = reviewRating.toString(),
+                                                            options = listOf("5" to "5 星", "4" to "4 星", "3" to "3 星", "2" to "2 星", "1" to "1 星"),
+                                                            onValueChange = { reviewRating = it.toIntOrNull() ?: 5 },
+                                                        )
+                                                        OutlinedTextField(
+                                                            value = reviewContent,
+                                                            onValueChange = { if (it.length <= 500) reviewContent = it },
+                                                            label = { Text("推荐理由 / 就餐体验（选填）") },
+                                                            minLines = 2,
+                                                            maxLines = 4,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                            OutlinedTextField(
+                                                                value = reviewGuests,
+                                                                onValueChange = { reviewGuests = it },
+                                                                label = { Text("就餐人数（选填）") },
+                                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                                singleLine = true,
+                                                                modifier = Modifier.weight(1f),
+                                                            )
+                                                            OutlinedTextField(
+                                                                value = reviewTotal,
+                                                                onValueChange = { reviewTotal = it },
+                                                                label = { Text("总价/元（选填）") },
+                                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                                singleLine = true,
+                                                                modifier = Modifier.weight(1f),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ElevatedCard(shape = MaterialTheme.shapes.large) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Text("提交前一览", style = MaterialTheme.typography.titleSmall)
+                                                Text("店名：$name（${if (type == "__other") customType else type}）", style = MaterialTheme.typography.bodySmall)
+                                                Text("地址：$address", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                if (campusDist.isNotEmpty()) {
+                                                    Text("距校步行：$campusDist 米 · 约 $campusWalk 分钟", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Text(if (withReview) "附带首条评价：$reviewRating★" else "暂不附带首条评价", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                        error?.let { err ->
+                                            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
+                                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(err, color = MaterialTheme.colorScheme.onErrorContainer)
+                                                    duplicateShopId?.let { dupId ->
+                                                        TextButton(onClick = { onNavigate(AppRoute.Shop(dupId)) }) {
+                                                            Text("查看已存在的店铺 #$dupId")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedButton(onClick = { step = 2 }, modifier = Modifier.weight(1f)) {
+                                                Text("← 上一步")
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val resolvedType = if (type == "__other") customType.trim() else type
+                                                    val la = latText.toDoubleOrNull()
+                                                    val lo = lngText.toDoubleOrNull()
+                                                    if (name.trim().isEmpty()) { error = "请填写店铺名称"; return@Button }
+                                                    if (resolvedType.isEmpty()) { error = "请选择店铺类型"; return@Button }
+                                                    if (la == null || lo == null) { error = "请提供有效的地图坐标"; return@Button }
+                                                    val body = mutableMapOf<String, JsonValue>(
+                                                        "name" to JsonValue.ofString(name.trim()),
+                                                        "address" to JsonValue.ofString(address.trim()),
+                                                        "location_note" to JsonValue.ofString(locationNote.trim()),
+                                                        "dianping_url" to JsonValue.ofString(dianpingUrl.trim()),
+                                                        "type" to JsonValue.ofString(resolvedType),
+                                                        "lat" to JsonValue.ofNumber(la),
+                                                        "lng" to JsonValue.ofNumber(lo),
+                                                        "source" to JsonValue.ofString("amap_pick"),
+                                                    )
+                                                    selectedPoi?.get("amap_poi_id")?.string?.takeIf { it.isNotEmpty() }?.let {
+                                                        body["amap_poi_id"] = JsonValue.ofString(it)
+                                                    }
+                                                    campusDist.toDoubleOrNull()?.let { body["campus_distance_m"] = JsonValue.ofNumber(it) }
+                                                    campusWalk.toDoubleOrNull()?.let { body["campus_walk_min"] = JsonValue.ofNumber(it) }
+                                                    if (metroStation.trim().isNotEmpty()) {
+                                                        body["metro_station"] = JsonValue.ofString(metroStation.trim())
+                                                        body["metro_exit"] = JsonValue.ofString(metroExit.trim())
+                                                        metroDist.toDoubleOrNull()?.let { body["metro_distance_m"] = JsonValue.ofNumber(it) }
+                                                        metroWalk.toDoubleOrNull()?.let { body["metro_walk_min"] = JsonValue.ofNumber(it) }
+                                                    }
+                                                    if (withReview) {
+                                                        val rev = mutableMapOf<String, JsonValue>(
+                                                            "rating" to JsonValue.ofNumber(reviewRating.toDouble()),
+                                                            "content" to JsonValue.ofString(reviewContent.trim()),
+                                                        )
+                                                        reviewGuests.toDoubleOrNull()?.takeIf { it > 0 }?.let { rev["guests"] = JsonValue.ofNumber(it) }
+                                                        reviewTotal.toDoubleOrNull()?.takeIf { it >= 0 }?.let { rev["total_price"] = JsonValue.ofNumber(it) }
+                                                        body["initial_review"] = JsonValue.ofObject(rev)
+                                                    }
+                                                    saving = true
+                                                    error = null
+                                                    duplicateShopId = null
+                                                    scope.launch {
+                                                        try {
+                                                            app.api.request("/api/shops", method = "POST", body = JsonValue.ofObject(body))
+                                                            app.postNotice(if (withReview) "店铺推荐与首条评价已提交审核" else "店铺推荐已提交审核，通过后收录")
+                                                            onBack()
+                                                        } catch (e: Exception) {
+                                                            error = e.message ?: "提交失败"
+                                                            val apiErr = e as? cn.szzxai.sytime.android.core.ApiError
+                                                            duplicateShopId = (apiErr?.payload?.get("existing_id")?.int ?: apiErr?.payload?.get("shop_id")?.int)?.takeIf { it > 0 }
+                                                        } finally {
+                                                            saving = false
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !saving && !resolving && duplicateShopId == null,
+                                                modifier = Modifier.weight(1.4f),
+                                            ) {
+                                                Text(if (saving) "提交中…" else if (withReview) "提交推荐与首评" else "提交审核")
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            val body = mutableMapOf<String, JsonValue>()
-                            for (f in fields) {
-                                val v = values[f.id].orEmpty().trim()
-                                if (f.required && v.isEmpty()) {
-                                    error = "请填写${f.title}"
-                                    return@Button
-                                }
-                                if (f.maxLength != null && v.length > f.maxLength) {
-                                    error = "${f.title}最多 ${f.maxLength} 字"
-                                    return@Button
-                                }
-                                if (f.kind == FormFieldKind.Decimal) {
-                                    if (v.isEmpty()) continue
-                                    val n = v.toDoubleOrNull()
-                                    if (n == null || !n.isFinite() || n < 0.0) {
-                                        error = "${f.title}须为非负数字"
-                                        return@Button
+                    if (mode == "manual" || !poiEnabled) {
+                        if (mode == "search" && selectedPoi != null) {
+                            ElevatedCard(shape = MaterialTheme.shapes.large) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(name, style = MaterialTheme.typography.titleMedium)
+                                    Text(address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (resolving) {
+                                        Text("正在自动测算校园与地铁步行距离…", style = MaterialTheme.typography.bodySmall)
+                                    } else if (campusDist.isNotEmpty()) {
+                                        Text("校园步行：$campusDist 米 · 约 $campusWalk 分钟", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    body[f.id] = JsonValue.ofNumber(n)
-                                } else {
-                                    body[f.id] = JsonValue.ofString(v)
+                                    if (metroStation.isNotEmpty()) {
+                                        Text("最近地铁：$metroStation $metroExit · $metroDist 米", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                             }
-                            saving = true
-                            error = null
-                            duplicateShopId = null
-                            scope.launch {
-                                try {
-                                    app.api.request("/api/shops", method = "POST", body = JsonValue.ofObject(body))
-                                    app.postNotice("店铺推荐已提交审核，通过后收录")
-                                    onBack()
-                                } catch (e: Exception) {
-                                    error = e.message ?: "提交失败"
-                                    val apiErr = e as? cn.szzxai.sytime.android.core.ApiError
-                                    duplicateShopId = apiErr?.payload?.get("shop_id")?.int?.takeIf { it > 0 }
-                                } finally {
-                                    saving = false
+                        } else {
+                            OutlinedTextField(
+                                value = name,
+                                onValueChange = { if (it.length <= 30) name = it },
+                                label = { Text("店铺名称") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = address,
+                                onValueChange = { if (it.length <= 60) address = it },
+                                label = { Text("道路、门牌号（如十梓街 123 号）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        SimpleDropdownField(
+                            label = "店铺类型",
+                            value = type,
+                            options = presetTypes.map { it to it } + listOf("__other" to "自定义"),
+                            onValueChange = { type = it },
+                        )
+                        if (type == "__other") {
+                            OutlinedTextField(
+                                value = customType,
+                                onValueChange = { if (it.length <= 8) customType = it },
+                                label = { Text("自定义类型（最多 8 字）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = locationNote,
+                            onValueChange = { if (it.length <= 40) locationNote = it },
+                            label = { Text("位置补充（选填）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = dianpingUrl,
+                            onValueChange = { dianpingUrl = it },
+                            label = { Text("大众点评链接（选填）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (mode == "manual" || !poiEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = latText,
+                                    onValueChange = { latText = it },
+                                    label = { Text("纬度 GCJ-02") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = lngText,
+                                    onValueChange = { lngText = it },
+                                    label = { Text("经度 GCJ-02") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (poiEnabled) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val la = latText.toDoubleOrNull() ?: return@OutlinedButton
+                                        val lo = lngText.toDoubleOrNull() ?: return@OutlinedButton
+                                        resolveRoute(la, lo, "", name, address)
+                                    },
+                                    enabled = !resolving && latText.toDoubleOrNull() != null && lngText.toDoubleOrNull() != null,
+                                ) {
+                                    Text(if (resolving) "测算中…" else "按坐标自动测算步行距离")
                                 }
                             }
-                        },
-                        enabled = !saving,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (saving) "提交中…" else "提交审核")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = campusDist,
+                                    onValueChange = { campusDist = it },
+                                    label = { Text("校园步行（米）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = campusWalk,
+                                    onValueChange = { campusWalk = it },
+                                    label = { Text("步行时间（分钟）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = metroStation,
+                                    onValueChange = { metroStation = it },
+                                    label = { Text("地铁站（选填）") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = metroExit,
+                                    onValueChange = { metroExit = it },
+                                    label = { Text("出口（选填）") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = metroDist,
+                                    onValueChange = { metroDist = it },
+                                    label = { Text("地铁距离（米，选填）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = metroWalk,
+                                    onValueChange = { metroWalk = it },
+                                    label = { Text("地铁分钟（选填）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        val lat = latText.toDoubleOrNull()
+                        val lng = lngText.toDoubleOrNull()
+                        if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                            Text("位置预览（含学校标注）", style = MaterialTheme.typography.titleSmall)
+                            ShopsMapView(
+                                shops = listOf(
+                                    JsonValue.ofObject(
+                                        mapOf(
+                                            "id" to JsonValue.ofNumber(0),
+                                            "name" to JsonValue.ofString(name.ifEmpty { "推荐位置" }),
+                                            "lat" to JsonValue.ofNumber(lat),
+                                            "lng" to JsonValue.ofNumber(lng),
+                                        ),
+                                    ),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .clip(MaterialTheme.shapes.medium),
+                            )
+                        }
+
+                        OutlinedCard(shape = MaterialTheme.shapes.large) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("同时写下我的首条评价（选填）", style = MaterialTheme.typography.titleSmall)
+                                    Switch(checked = withReview, onCheckedChange = { withReview = it })
+                                }
+                                if (withReview) {
+                                    SimpleDropdownField(
+                                        label = "评分",
+                                        value = reviewRating.toString(),
+                                        options = listOf("5" to "5 星", "4" to "4 星", "3" to "3 星", "2" to "2 星", "1" to "1 星"),
+                                        onValueChange = { reviewRating = it.toIntOrNull() ?: 5 },
+                                    )
+                                    OutlinedTextField(
+                                        value = reviewContent,
+                                        onValueChange = { if (it.length <= 500) reviewContent = it },
+                                        label = { Text("推荐理由 / 就餐体验（选填）") },
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedTextField(
+                                            value = reviewGuests,
+                                            onValueChange = { reviewGuests = it },
+                                            label = { Text("就餐人数（选填）") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        OutlinedTextField(
+                                            value = reviewTotal,
+                                            onValueChange = { reviewTotal = it },
+                                            label = { Text("总价/元（选填）") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        error?.let { err ->
+                            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(err, color = MaterialTheme.colorScheme.onErrorContainer)
+                                    duplicateShopId?.let { dupId ->
+                                        TextButton(onClick = { onNavigate(AppRoute.Shop(dupId)) }) {
+                                            Text("查看已存在的店铺 #$dupId")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val resolvedType = if (type == "__other") customType.trim() else type
+                                val la = latText.toDoubleOrNull()
+                                val lo = lngText.toDoubleOrNull()
+                                if (name.trim().isEmpty()) { error = "请填写店铺名称"; return@Button }
+                                if (resolvedType.isEmpty()) { error = "请选择店铺类型"; return@Button }
+                                if (la == null || lo == null) { error = "请提供有效的地图坐标"; return@Button }
+                                val body = mutableMapOf<String, JsonValue>(
+                                    "name" to JsonValue.ofString(name.trim()),
+                                    "address" to JsonValue.ofString(address.trim()),
+                                    "location_note" to JsonValue.ofString(locationNote.trim()),
+                                    "dianping_url" to JsonValue.ofString(dianpingUrl.trim()),
+                                    "type" to JsonValue.ofString(resolvedType),
+                                    "lat" to JsonValue.ofNumber(la),
+                                    "lng" to JsonValue.ofNumber(lo),
+                                    "source" to JsonValue.ofString(if (mode == "search" && selectedPoi != null) "amap_pick" else "manual"),
+                                )
+                                selectedPoi?.get("amap_poi_id")?.string?.takeIf { mode == "search" && it.isNotEmpty() }?.let {
+                                    body["amap_poi_id"] = JsonValue.ofString(it)
+                                }
+                                campusDist.toDoubleOrNull()?.let { body["campus_distance_m"] = JsonValue.ofNumber(it) }
+                                campusWalk.toDoubleOrNull()?.let { body["campus_walk_min"] = JsonValue.ofNumber(it) }
+                                if (metroStation.trim().isNotEmpty()) {
+                                    body["metro_station"] = JsonValue.ofString(metroStation.trim())
+                                    body["metro_exit"] = JsonValue.ofString(metroExit.trim())
+                                    metroDist.toDoubleOrNull()?.let { body["metro_distance_m"] = JsonValue.ofNumber(it) }
+                                    metroWalk.toDoubleOrNull()?.let { body["metro_walk_min"] = JsonValue.ofNumber(it) }
+                                }
+                                if (withReview) {
+                                    val rev = mutableMapOf<String, JsonValue>(
+                                        "rating" to JsonValue.ofNumber(reviewRating.toDouble()),
+                                        "content" to JsonValue.ofString(reviewContent.trim()),
+                                    )
+                                    reviewGuests.toDoubleOrNull()?.takeIf { it > 0 }?.let { rev["guests"] = JsonValue.ofNumber(it) }
+                                    reviewTotal.toDoubleOrNull()?.takeIf { it >= 0 }?.let { rev["total_price"] = JsonValue.ofNumber(it) }
+                                    body["initial_review"] = JsonValue.ofObject(rev)
+                                }
+                                saving = true
+                                error = null
+                                duplicateShopId = null
+                                scope.launch {
+                                    try {
+                                        app.api.request("/api/shops", method = "POST", body = JsonValue.ofObject(body))
+                                        app.postNotice(if (withReview) "店铺推荐与首条评价已提交审核" else "店铺推荐已提交审核，通过后收录")
+                                        onBack()
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "提交失败"
+                                        val apiErr = e as? cn.szzxai.sytime.android.core.ApiError
+                                        duplicateShopId = (apiErr?.payload?.get("existing_id")?.int ?: apiErr?.payload?.get("shop_id")?.int)?.takeIf { it > 0 }
+                                    } finally {
+                                        saving = false
+                                    }
+                                }
+                            },
+                            enabled = !saving && !resolving && duplicateShopId == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (saving) "提交中…" else if (withReview) "提交推荐与首条评价" else "提交审核")
+                        }
                     }
                     Spacer(Modifier.height(24.dp))
                 }

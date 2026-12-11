@@ -1,5 +1,6 @@
 export * from './shopSort';
 export * from './about';
+export * from './appReleases';
 
 export const roleWeights = {
   operator: 5,
@@ -86,6 +87,7 @@ export interface User {
   created_at?: number;
   first_login_at?: number | null;
   last_login_at?: number | null;
+  last_visit_at?: number | null;
 }
 export interface UserIdentityLike {
   id?: number | null;
@@ -167,6 +169,33 @@ export interface Review {
   guests?: number | null;
   total_price?: number | null;
 }
+export type ShopStatus = 'active' | 'closed_suspected' | 'closed';
+export type ShopSource = 'amap_pick' | 'manual' | 'community';
+export type ShopReportReason = 'closed' | 'relocated' | 'info_error';
+export const shopReportReasonLabels: Record<ShopReportReason, string> = {
+  closed: '已停业 / 关门',
+  relocated: '已搬迁',
+  info_error: '信息有误',
+};
+export const shopStatusLabels: Record<ShopStatus, string> = {
+  active: '正常营业',
+  closed_suspected: '疑似停业 / 搬迁',
+  closed: '已确认停业',
+};
+export interface ShopDiscoverCandidate {
+  amap_poi_id: string;
+  name: string;
+  address: string;
+  type: string;
+  lat: number;
+  lng: number;
+  location_note?: string;
+  dianping_url?: string;
+  approx_distance_m?: number;
+  in_list: boolean;
+  shop_id: number | null;
+  pending: boolean;
+}
 export interface Shop {
   id: number;
   name: string;
@@ -182,6 +211,11 @@ export interface Shop {
   metro_exit: string;
   location_note?: string;
   dianping_url?: string;
+  amap_poi_id?: string;
+  source?: ShopSource;
+  status?: ShopStatus;
+  status_note?: string;
+  last_verified_at?: number | null;
   dishes?: { name: string; price?: number }[];
   likes_count: number;
   reviews_count: number;

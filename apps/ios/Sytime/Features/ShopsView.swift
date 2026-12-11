@@ -10,6 +10,10 @@ struct ShopsView: View {
   @State private var showMap = false
   @State private var floatingListOpen = true
   @State private var showNew = false
+  @State private var prefillCandidate: JSONValue? = nil
+  @State private var discoverCandidates: [JSONValue] = []
+  @State private var discoverLoading = false
+  @State private var discoverExpanded = false
   @State private var limit = 20
   @State private var preferenceApplied = false
   @State private var interacted = false
@@ -85,7 +89,10 @@ struct ShopsView: View {
             }
           }
           Button("推荐店铺", systemImage: "plus") {
-            if app.requireAccount(student: true) { showNew = true }
+            if app.requireAccount(student: true) {
+              prefillCandidate = nil
+              showNew = true
+            }
           }
         }
       }
@@ -133,7 +140,30 @@ struct ShopsView: View {
       filters["order"] = sorting.order
       filters["type"] = app.user["shop_default_type"].string
     }
-    .sheet(isPresented: $showNew) { NavigationStack { ShopRecommendationView() } }
+    .task(id: effectiveQuery) {
+      let clean = effectiveQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard clean.count >= 2 else {
+        discoverCandidates = []
+        discoverLoading = false
+        return
+      }
+      discoverLoading = true
+      discoverExpanded = false
+      defer { discoverLoading = false }
+      do {
+        let path = APIClient.path("/api/shops/discover", query: ["q": clean])
+        let res = try await app.api.request(path, authenticated: false)
+        guard !Task.isCancelled else { return }
+        discoverCandidates = res["candidates"].array.filter { !$0["in_list"].flag }
+      } catch {
+        if !Task.isCancelled { discoverCandidates = [] }
+      }
+    }
+    .sheet(isPresented: $showNew) {
+      NavigationStack {
+        ShopRecommendationView(initialCandidate: prefillCandidate)
+      }
+    }
   }
 
   private func floatingWideCard(_ data: JSONValue) -> some View {
@@ -325,6 +355,39 @@ struct ShopsView: View {
           }
           .padding(.vertical, 4)
         }
+        if !discoverCandidates.isEmpty {
+          Divider().padding(.vertical, 6)
+          VStack(alignment: .leading, spacing: 8) {
+            Text("高德周边实时候选（未上榜）")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 14)
+            ForEach(discoverCandidates) { candidate in
+              HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(candidate["name"].string).font(.subheadline.weight(.medium)).lineLimit(1)
+                  Text(candidate["address"].string).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if candidate["pending"].flag {
+                  Text("审核中").font(.caption2).foregroundStyle(.orange)
+                } else {
+                  Button("推荐上榜") {
+                    if app.requireAccount(student: true) {
+                      prefillCandidate = candidate
+                      showNew = true
+                    }
+                  }
+                  .buttonStyle(.borderedProminent)
+                  .controlSize(.mini)
+                }
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 4)
+            }
+          }
+          .padding(.bottom, 12)
+        }
       }
     }
     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -366,12 +429,66 @@ struct ShopsView: View {
       } else if let error = resource.error {
         FailureView(message: error) { await load() }
       } else if data["shops"].array.isEmpty {
-        EmptyView(title: "没有匹配的店铺", description: "试试其他关键词或清除筛选。", icon: "storefront")
+        EmptyView(
+          title: "榜单中暂未找到相关店铺",
+          description: discoverCandidates.isEmpty
+            ? "试试其他关键词、清除筛选，或点击右上角推荐新店铺。"
+            : "可在下方查看高德周边实时候选并一键推荐上榜。",
+          icon: "storefront")
       } else {
         ForEach(Array(data["shops"].array.prefix(limit))) { shop in
           NavigationLink(value: AppRoute.shop(shop["id"].int)) { ShopRow(shop: shop) }
         }
         if data["shops"].array.count > limit { Button("加载更多店铺") { limit += 20 } }
+      }
+      if !discoverCandidates.isEmpty {
+        let visibleDiscover = discoverExpanded ? discoverCandidates : Array(discoverCandidates.prefix(4))
+        Section("高德周边实时候选（按离校由近到远）") {
+          ForEach(visibleDiscover) { candidate in
+            HStack(spacing: 10) {
+              VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                  Text(candidate["name"].string).font(.headline)
+                  Text(candidate["type"].string).font(.caption).foregroundStyle(.tint)
+                  if candidate["approx_distance_m"].int > 0 {
+                    Text("约 \(candidate["approx_distance_m"].int) 米")
+                      .font(.caption2)
+                      .foregroundStyle(.secondary)
+                  }
+                }
+                if !candidate["address"].string.isEmpty {
+                  Text(candidate["address"].string).font(.caption).foregroundStyle(.secondary)
+                }
+              }
+              Spacer(minLength: 6)
+              if candidate["pending"].flag {
+                Text("审核中").font(.caption).foregroundStyle(.orange)
+              } else {
+                Button("推荐上榜") {
+                  if app.requireAccount(student: true) {
+                    prefillCandidate = candidate
+                    showNew = true
+                  }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+              }
+            }
+            .padding(.vertical, 4)
+          }
+          if discoverCandidates.count > 4 {
+            Button(discoverExpanded ? "收起较远门店" : "展开其余 \(discoverCandidates.count - 4) 家较远门店") {
+              withAnimation(.spring(duration: 0.28)) {
+                discoverExpanded.toggle()
+              }
+            }
+            .font(.footnote)
+          }
+        }
+      } else if discoverLoading {
+        Section("高德周边实时候选") {
+          ProgressView("正在搜索周边门店…")
+        }
       }
     }
   }
@@ -431,6 +548,11 @@ struct ShopRow: View {
       HStack {
         Text(shop["name"].string).font(.headline)
         Spacer()
+        if shop["status"].string == "closed_suspected" {
+          Text("疑似停业").font(.caption2.weight(.medium)).foregroundStyle(.orange)
+        } else if shop["status"].string == "closed" {
+          Text("已停业").font(.caption2.weight(.medium)).foregroundStyle(.red)
+        }
         Text(shop["type"].string).font(.caption).foregroundStyle(.tint)
       }
       Text(shop["address"].string).font(.subheadline).foregroundStyle(.secondary)
@@ -623,7 +745,7 @@ struct ShopMapClusterResult: Equatable, Sendable {
 }
 
 enum ShopMapClusterer {
-  static let campusCoordinate = GCJ02.wgs84(latitude: 31.2989, longitude: 120.6227)
+  static let campusCoordinate = GCJ02.wgs84(latitude: 31.295509, longitude: 120.62238)
   static let gusuCenterCoordinate = GCJ02.wgs84(latitude: 31.317748, longitude: 120.597977)
   static let campusInitialRegion = MKCoordinateRegion(
     center: campusCoordinate,
@@ -857,17 +979,15 @@ struct ShopsMap: View {
   var body: some View {
     GeometryReader { proxy in
       Map(position: $position, bounds: mapBounds) {
-        if !isSingleMode {
-          Annotation("苏州中学本部", coordinate: ShopMapClusterer.campusCoordinate) {
-            Image(systemName: "building.columns.fill")
-              .font(.caption.bold())
-              .foregroundStyle(.white)
-              .frame(width: 28, height: 28)
-              .background(Color.indigo, in: .circle)
-              .overlay(Circle().stroke(.white, lineWidth: 2))
-              .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
-              .accessibilityLabel("苏州中学本部")
-          }
+        Annotation("苏州中学本部", coordinate: ShopMapClusterer.campusCoordinate) {
+          Image(systemName: "building.columns.fill")
+            .font(.caption.bold())
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(Color.indigo, in: .circle)
+            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+            .accessibilityLabel("江苏省苏州中学本部")
         }
         ForEach(clusterResult.clusters) { cluster in
           if let shop = cluster.singleShop {
@@ -1179,6 +1299,9 @@ struct ShopDetailView: View {
   @State private var writing = false
   @State private var collecting = false
   @State private var deleting = false
+  @State private var reporting = false
+  @State private var reportReason = "closed"
+  @State private var reportNote = ""
   @State private var busy = false
   @State private var reviewRevision = 0
   var body: some View {
@@ -1224,6 +1347,47 @@ struct ShopDetailView: View {
           }
         }
         .sheet(isPresented: $collecting) { NavigationStack { CollectionPicker(shopID: id) } }
+        .sheet(isPresented: $reporting) {
+          NavigationStack {
+            Form {
+              Section("问题类型") {
+                Picker("状态反馈", selection: $reportReason) {
+                  Text("已停业 / 关门").tag("closed")
+                  Text("已搬迁").tag("relocated")
+                  Text("信息有误").tag("info_error")
+                }
+                .pickerStyle(.inline)
+              }
+              Section("补充说明（选填）") {
+                TextField("例如：上周路过已经换招牌了", text: $reportNote, axis: .vertical)
+                  .lineLimit(3...5)
+              }
+            }
+            .navigationTitle("反馈店铺状态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+              ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { reporting = false }
+              }
+              ToolbarItem(placement: .confirmationAction) {
+                Button("提交") {
+                  Task {
+                    let body: JSONValue = .object([
+                      "reason_type": .string(reportReason),
+                      "note": .string(reportNote.trimmingCharacters(in: .whitespacesAndNewlines)),
+                    ])
+                    if await app.act("/api/shops/\(id)/report", method: "POST", body: body, success: "已提交状态反馈，感谢提醒") {
+                      reportNote = ""
+                      reporting = false
+                      await load()
+                    }
+                  }
+                }
+              }
+            }
+          }
+          .presentationDetents([.medium])
+        }
       }
     }
     .navigationTitle("店铺详情").navigationBarTitleDisplayMode(.inline)
@@ -1243,6 +1407,16 @@ struct ShopDetailView: View {
   }
   @ViewBuilder private func information(_ shop: JSONValue) -> some View {
     Section {
+      if shop["status"].string == "closed_suspected" || shop["status"].string == "closed" {
+        Label(
+          shop["status_note"].string.isEmpty
+            ? (shop["status"].string == "closed" ? "该店铺已确认停业" : "该店铺疑似停业或搬迁，前往前请核实")
+            : shop["status_note"].string,
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(shop["status"].string == "closed" ? .red : .orange)
+      }
       Text(shop["name"].string).font(.largeTitle.bold())
       RatingView(value: shop["rating_avg"], count: shop["reviews_count"].int)
       Text("\(shop["type"].string) · \(shop["ratings_count"].string) 人评分").font(.subheadline)
@@ -1259,11 +1433,13 @@ struct ShopDetailView: View {
       LabeledContent(
         "校园步行",
         value: "\(shop["campus_distance_m"].string) 米 · \(shop["campus_walk_min"].string) 分钟")
-      LabeledContent(
-        "地铁步行",
-        value:
-          "\(shop["metro_station"].string) \(shop["metro_exit"].string) · \(shop["metro_distance_m"].string) 米 · \(shop["metro_walk_min"].string) 分钟"
-      )
+      if !shop["metro_station"].string.isEmpty {
+        LabeledContent(
+          "地铁步行",
+          value:
+            "\(shop["metro_station"].string) \(shop["metro_exit"].string) · \(shop["metro_distance_m"].string) 米 · \(shop["metro_walk_min"].string) 分钟"
+        )
+      }
       ShopsMap(shops: [shop]).frame(height: 260).listRowInsets(EdgeInsets())
       if let url = URL(
         string:
@@ -1275,6 +1451,11 @@ struct ShopDetailView: View {
         let host = url.host, host == "dianping.com" || host.hasSuffix(".dianping.com")
       {
         Link("在大众点评查看", destination: url)
+      }
+      Button {
+        if app.requireAccount(student: true) { reporting = true }
+      } label: {
+        Label("反馈停业 / 纠错", systemImage: "flag")
       }
     }
     Section("店铺菜品") {
@@ -1332,25 +1513,493 @@ struct ShopDetailView: View {
 
 struct ShopRecommendationView: View {
   @Environment(AppModel.self) private var app
+  @Environment(\.dismiss) private var dismiss
+  var initialCandidate: JSONValue? = nil
+
+  @State private var mode = "search"
+  @State private var step = 1
+  @State private var searchText = ""
+  @State private var candidates: [JSONValue] = []
+  @State private var searching = false
+  @State private var selectedPoi: JSONValue? = nil
+  @State private var pickerExpanded = true
+  @State private var showAllCandidates = false
+  @State private var pickingPoiID: String? = nil
+  @State private var resolving = false
+  @State private var saving = false
+  @State private var errorMessage = ""
+
+  @State private var name = ""
+  @State private var address = ""
+  @State private var type = "正餐"
+  @State private var customType = ""
+  @State private var locationNote = ""
+  @State private var dianpingUrl = ""
+  @State private var lat = ""
+  @State private var lng = ""
+  @State private var campusDist = ""
+  @State private var campusWalk = ""
+  @State private var metroStation = ""
+  @State private var metroExit = ""
+  @State private var metroDist = ""
+  @State private var metroWalk = ""
+
+  @State private var withReview = false
+  @State private var reviewRating = 5
+  @State private var reviewContent = ""
+  @State private var reviewGuests = ""
+  @State private var reviewTotal = ""
+  @State private var initialized = false
+
   var body: some View {
-    APIContent(path: "/api/shops/meta") { data in
-      NativeForm(
-        title: "推荐新店铺", path: "/api/shops",
-        fields: [
-          FormField("name", "店铺名称", max: 80), FormField("address", "道路、门牌号", max: 200),
-          FormField(
-            "type", "类型（最多八字）", max: 8,
-            help: "已有类型：" + data["types"]["all"].array.map(\.string).joined(separator: "、")),
-          FormField("lat", "高德纬度 GCJ-02", .decimal), FormField("lng", "高德经度 GCJ-02", .decimal),
-          FormField("campus_distance_m", "校园步行距离（米）", .decimal),
-          FormField("campus_walk_min", "校园步行时间（分钟）", .decimal),
-          FormField("metro_station", "地铁站"), FormField("metro_exit", "地铁出口"),
-          FormField("metro_distance_m", "地铁步行距离（米）", .decimal),
-          FormField("metro_walk_min", "地铁步行时间（分钟）", .decimal),
-          FormField("location_note", "位置补充（可选）", .multiline, required: false, max: 500),
-          FormField("dianping_url", "大众点评链接（可选）", required: false),
-        ], explanation: "收录范围：\(data["area"]["text"].string)。请从高德地图核对坐标与步行路线，学生每天最多推荐 10 家。",
-        success: "店铺推荐已提交审核，通过后收录", coordinatePreview: true)
+    APIContent(path: "/api/shops/meta") { meta in
+      let poiEnabled = meta["poi_search_configured"].flag
+      let presetTypes = meta["types"]["presets"].array.isEmpty
+        ? meta["types"]["all"].array.map(\.string)
+        : meta["types"]["presets"].array.map(\.string)
+
+      Form {
+        if poiEnabled {
+          Section {
+            Picker("录入方式", selection: $mode) {
+              Text("搜索周边（推荐）").tag("search")
+              Text("手动录入").tag("manual")
+            }
+            .pickerStyle(.segmented)
+            if mode == "search" {
+              HStack(spacing: 8) {
+                ForEach([(1, "找店定位"), (2, "核对信息"), (3, "首评提交")], id: \.0) { item in
+                  let active = step == item.0
+                  let done = step > item.0
+                  HStack(spacing: 4) {
+                    Text(done ? "✓" : "\(item.0)")
+                      .font(.caption2.bold())
+                      .frame(width: 20, height: 20)
+                      .background(active ? Color.accentColor : (done ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemFill)), in: Circle())
+                      .foregroundStyle(active ? .white : (done ? Color.accentColor : .secondary))
+                    Text(item.1)
+                      .font(.caption.weight(active ? .semibold : .regular))
+                      .foregroundStyle(active ? .primary : .secondary)
+                  }
+                  if item.0 < 3 { Spacer(minLength: 4) }
+                }
+              }
+              .padding(.vertical, 4)
+            }
+          } footer: {
+            Text("收录范围：\(meta["area"]["text"].string)。结果按距苏州中学本部由近到远排序，每天最多推荐 10 家。")
+          }
+        }
+
+        if mode == "search" && poiEnabled {
+          if step == 1 {
+            Section("步骤 1 · 搜索并选定门店") {
+              HStack {
+                TextField("输入店名、道路或商圈", text: $searchText)
+                  .submitLabel(.search)
+                  .onChange(of: searchText) { _, _ in
+                    withAnimation(.spring(duration: 0.28)) {
+                      pickerExpanded = true
+                      showAllCandidates = false
+                    }
+                  }
+                if searching { ProgressView() }
+              }
+
+              if pickerExpanded && !candidates.isEmpty {
+                let shown = showAllCandidates ? candidates : Array(candidates.prefix(4))
+                ForEach(shown) { candidate in
+                  let cid = candidate["amap_poi_id"].string
+                  let isPicking = pickingPoiID == cid
+                  let isSelected = selectedPoi?["amap_poi_id"].string == cid
+                  HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                      HStack(spacing: 6) {
+                        Text(candidate["name"].string).font(.subheadline.weight(.medium))
+                        Text(candidate["type"].string).font(.caption2).foregroundStyle(.tint)
+                        if candidate["approx_distance_m"].int > 0 {
+                          Text("约 \(candidate["approx_distance_m"].int) 米")
+                            .font(.caption2)
+                            .foregroundStyle(candidate["approx_distance_m"].int <= 800 ? Color.accentColor : .secondary)
+                        }
+                      }
+                      Text(candidate["address"].string).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if candidate["in_list"].flag {
+                      Text("已在榜中").font(.caption).foregroundStyle(.green)
+                    } else if candidate["pending"].flag {
+                      Text("审核中").font(.caption).foregroundStyle(.orange)
+                    } else {
+                      Button(isPicking ? "✓ 已选" : (isSelected ? "已选定" : "选择")) {
+                        Task { await applyCandidate(candidate) }
+                      }
+                      .buttonStyle(.bordered)
+                      .tint(isPicking || isSelected ? .accentColor : nil)
+                      .controlSize(.small)
+                    }
+                  }
+                }
+                if candidates.count > 4 {
+                  Button(showAllCandidates ? "收起较远门店" : "展开其余 \(candidates.count - 4) 家较远门店") {
+                    withAnimation(.spring(duration: 0.28)) {
+                      showAllCandidates.toggle()
+                    }
+                  }
+                  .font(.footnote)
+                }
+              }
+            }
+
+            if selectedPoi != nil {
+              Section("已选定门店") {
+                LabeledContent("店铺名称", value: name)
+                LabeledContent("地址", value: address.isEmpty ? "自动补全中…" : address)
+                if resolving {
+                  ProgressView("正在自动测算校园与地铁步行路线…")
+                } else if !campusDist.isEmpty {
+                  LabeledContent("距校步行", value: "\(campusDist) 米 · 约 \(campusWalk) 分钟")
+                }
+                if !metroStation.isEmpty {
+                  LabeledContent("最近地铁", value: "\(metroStation) \(metroExit) · \(metroDist) 米")
+                }
+                if !errorMessage.isEmpty {
+                  Text(errorMessage).foregroundStyle(.red).font(.footnote)
+                }
+                HStack {
+                  Button(pickerExpanded ? "收起搜索列表" : "重新选择") {
+                    withAnimation(.spring(duration: 0.28)) { pickerExpanded.toggle() }
+                  }
+                  .buttonStyle(.bordered)
+                  Spacer()
+                  Button("下一步：核对信息 →") {
+                    withAnimation(.spring(duration: 0.32)) { step = 2 }
+                  }
+                  .buttonStyle(.borderedProminent)
+                  .disabled(resolving || !errorMessage.isEmpty)
+                }
+              }
+              .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+          } else if step == 2 {
+            Section("步骤 2 · 核对分类与补充信息") {
+              LabeledContent("已选门店", value: name)
+              Picker("店铺类型", selection: $type) {
+                ForEach(presetTypes, id: \.self) { t in Text(t).tag(t) }
+                Text("自定义").tag("__other")
+              }
+              if type == "__other" {
+                TextField("自定义类型（最多 8 字）", text: $customType)
+              }
+              TextField("补充位置描述（选填）", text: $locationNote)
+              TextField("大众点评链接（选填）", text: $dianpingUrl)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+            }
+            if let la = Double(lat), let lo = Double(lng), (-90...90).contains(la), (-180...180).contains(lo) {
+              Section("位置预览（含学校参照点）") {
+                ShopsMap(shops: [
+                  .object([
+                    "id": .number(0),
+                    "name": .string(name.isEmpty ? "新店铺" : name),
+                    "lat": .number(la),
+                    "lng": .number(lo),
+                  ])
+                ])
+                .frame(height: 220)
+                .listRowInsets(EdgeInsets())
+              }
+            }
+            Section {
+              HStack {
+                Button("← 上一步") {
+                  withAnimation(.spring(duration: 0.32)) { step = 1 }
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+                Button("下一步：首评与提交 →") {
+                  withAnimation(.spring(duration: 0.32)) { step = 3 }
+                }
+                .buttonStyle(.borderedProminent)
+              }
+            }
+          } else {
+            Section("步骤 3 · 首条评价（选填）") {
+              Toggle("推荐同时写下我的首条评价", isOn: $withReview.animation(.spring(duration: 0.28)))
+              if withReview {
+                Picker("评分", selection: $reviewRating) {
+                  ForEach([5, 4, 3, 2, 1], id: \.self) { star in Text("\(star) 星").tag(star) }
+                }
+                TextField("推荐理由 / 就餐体验（选填）", text: $reviewContent, axis: .vertical)
+                  .lineLimit(3...5)
+                TextField("就餐人数（选填）", text: $reviewGuests).keyboardType(.numberPad)
+                TextField("总价 / 元（选填）", text: $reviewTotal).keyboardType(.decimalPad)
+              }
+            }
+            Section("提交前一览") {
+              LabeledContent("店铺名称", value: name)
+              LabeledContent("类型", value: type == "__other" ? customType : type)
+              LabeledContent("地址", value: address)
+              if !campusDist.isEmpty {
+                LabeledContent("距校步行", value: "\(campusDist) 米 · 约 \(campusWalk) 分钟")
+              }
+              LabeledContent("首条评价", value: withReview ? "附带 \(reviewRating)★ 评价" : "暂不附带")
+            }
+            if !errorMessage.isEmpty {
+              Section { Text(errorMessage).foregroundStyle(.red).font(.footnote) }
+            }
+            Section {
+              HStack {
+                Button("← 上一步") {
+                  withAnimation(.spring(duration: 0.32)) { step = 2 }
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+                Button(saving ? "提交中…" : (withReview ? "提交推荐与首评" : "提交店铺推荐")) {
+                  Task { await submit(poiEnabled: poiEnabled) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(saving || resolving)
+              }
+            }
+          }
+        } else {
+          Section("店铺信息") {
+            TextField("店铺名称（最多 30 字）", text: $name)
+            TextField("道路与门牌号（如十梓街 123 号）", text: $address)
+            Picker("店铺类型", selection: $type) {
+              ForEach(presetTypes, id: \.self) { t in Text(t).tag(t) }
+              Text("自定义").tag("__other")
+            }
+            if type == "__other" {
+              TextField("自定义类型（最多 8 字）", text: $customType)
+            }
+            TextField("补充位置描述（选填）", text: $locationNote)
+            TextField("大众点评链接（选填）", text: $dianpingUrl)
+              .keyboardType(.URL)
+              .textInputAutocapitalization(.never)
+          }
+
+          Section("位置与步行路线") {
+            TextField("高德纬度 GCJ-02", text: $lat).keyboardType(.decimalPad)
+            TextField("高德经度 GCJ-02", text: $lng).keyboardType(.decimalPad)
+            if poiEnabled {
+              Button(resolving ? "测算中…" : "按坐标自动测算步行距离") {
+                Task { await resolveManualCoordinates() }
+              }
+              .disabled(resolving || Double(lat) == nil || Double(lng) == nil)
+            }
+            TextField("距苏州中学本部步行距离（米）", text: $campusDist).keyboardType(.numberPad)
+            TextField("校园步行时间（分钟）", text: $campusWalk).keyboardType(.numberPad)
+            TextField("最近地铁站（选填）", text: $metroStation)
+            TextField("地铁出口（选填）", text: $metroExit)
+            TextField("地铁步行距离（米，选填）", text: $metroDist).keyboardType(.numberPad)
+            TextField("地铁步行时间（分钟，选填）", text: $metroWalk).keyboardType(.numberPad)
+          }
+
+          if let la = Double(lat), let lo = Double(lng), (-90...90).contains(la), (-180...180).contains(lo) {
+            Section("位置预览") {
+              ShopsMap(shops: [
+                .object([
+                  "id": .number(0),
+                  "name": .string(name.isEmpty ? "新店铺" : name),
+                  "lat": .number(la),
+                  "lng": .number(lo),
+                ])
+              ])
+              .frame(height: 220)
+              .listRowInsets(EdgeInsets())
+            }
+          }
+
+          Section("首条评价（选填）") {
+            Toggle("推荐同时写下我的首条评价", isOn: $withReview.animation(.spring(duration: 0.28)))
+            if withReview {
+              Picker("评分", selection: $reviewRating) {
+                ForEach([5, 4, 3, 2, 1], id: \.self) { star in Text("\(star) 星").tag(star) }
+              }
+              TextField("推荐理由 / 就餐体验（选填）", text: $reviewContent, axis: .vertical)
+                .lineLimit(3...5)
+              TextField("就餐人数（选填）", text: $reviewGuests).keyboardType(.numberPad)
+              TextField("总价 / 元（选填）", text: $reviewTotal).keyboardType(.decimalPad)
+            }
+          }
+
+          if !errorMessage.isEmpty {
+            Section { Text(errorMessage).foregroundStyle(.red).font(.footnote) }
+          }
+
+          Section {
+            Button(saving ? "提交中…" : (withReview ? "提交推荐与首条评价" : "提交店铺推荐")) {
+              Task { await submit(poiEnabled: poiEnabled) }
+            }
+            .disabled(saving || resolving)
+          }
+        }
+      }
+      .navigationTitle("推荐新店铺")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("关闭") { dismiss() }
+        }
+      }
+      .task(id: searchText) {
+        guard mode == "search" && poiEnabled else { return }
+        let clean = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+          candidates = []
+          return
+        }
+        try? await Task.sleep(for: .milliseconds(280))
+        guard !Task.isCancelled else { return }
+        searching = true
+        defer { searching = false }
+        do {
+          let path = APIClient.path("/api/shops/discover", query: ["q": clean])
+          let res = try await app.api.request(path, authenticated: false)
+          if !Task.isCancelled { candidates = res["candidates"].array }
+        } catch {
+          if !Task.isCancelled { candidates = [] }
+        }
+      }
+      .task {
+        guard !initialized else { return }
+        initialized = true
+        if !poiEnabled && initialCandidate == nil {
+          mode = "manual"
+        } else if let candidate = initialCandidate {
+          mode = "search"
+          searchText = candidate["name"].string
+          pickerExpanded = false
+          await applyCandidate(candidate, animateCollapse: false)
+        }
+      }
+    }
+  }
+
+  private func applyCandidate(_ candidate: JSONValue, animateCollapse: Bool = true) async {
+    let cid = candidate["amap_poi_id"].string
+    if animateCollapse {
+      withAnimation(.spring(duration: 0.22)) {
+        pickingPoiID = cid
+        selectedPoi = candidate
+      }
+    } else {
+      selectedPoi = candidate
+    }
+    name = candidate["name"].string
+    address = candidate["address"].string
+    type = candidate["type"].string.isEmpty ? "正餐" : candidate["type"].string
+    locationNote = candidate["location_note"].string
+    dianpingUrl = candidate["dianping_url"].string
+    lat = candidate["lat"].double.map { String($0) } ?? ""
+    lng = candidate["lng"].double.map { String($0) } ?? ""
+    campusDist = ""
+    campusWalk = ""
+    metroStation = ""
+    metroExit = ""
+    metroDist = ""
+    metroWalk = ""
+    errorMessage = ""
+    if animateCollapse {
+      try? await Task.sleep(for: .milliseconds(220))
+      withAnimation(.spring(duration: 0.3)) {
+        pickerExpanded = false
+        pickingPoiID = nil
+      }
+    }
+    guard let la = candidate["lat"].double, let lo = candidate["lng"].double else { return }
+    await resolveRoute(lat: la, lng: lo, poiID: cid, poiName: name, poiAddress: address)
+  }
+
+  private func resolveManualCoordinates() async {
+    guard let la = Double(lat), let lo = Double(lng) else { return }
+    await resolveRoute(lat: la, lng: lo, poiID: "", poiName: name, poiAddress: address)
+  }
+
+  private func resolveRoute(lat: Double, lng: Double, poiID: String, poiName: String, poiAddress: String) async {
+    resolving = true
+    defer { resolving = false }
+    do {
+      let path = APIClient.path(
+        "/api/shops/resolve-poi",
+        query: [
+          "lat": String(lat),
+          "lng": String(lng),
+          "amap_poi_id": poiID,
+          "name": poiName,
+          "address": poiAddress,
+        ])
+      let res = try await app.api.request(path)
+      if let dup = res["duplicate_shop_id"].int as Int?, dup > 0 {
+        errorMessage = "该店铺已在必吃榜中（#\(dup)）"
+      } else if !res["inside_area"].flag {
+        errorMessage = "该位置不在苏州市姑苏区收录范围内"
+      }
+      if address.isEmpty && !res["address"].string.isEmpty { address = res["address"].string }
+      if res["campus_distance_m"].int > 0 { campusDist = String(res["campus_distance_m"].int) }
+      if res["campus_walk_min"].int > 0 { campusWalk = String(res["campus_walk_min"].int) }
+      if !res["metro_station"].string.isEmpty {
+        metroStation = res["metro_station"].string
+        metroExit = res["metro_exit"].string
+        metroDist = res["metro_distance_m"].int > 0 ? String(res["metro_distance_m"].int) : ""
+        metroWalk = res["metro_walk_min"].int > 0 ? String(res["metro_walk_min"].int) : ""
+      }
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+  }
+
+  private func submit(poiEnabled: Bool) async {
+    let resolvedType = type == "__other" ? customType.trimmingCharacters(in: .whitespacesAndNewlines) : type
+    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      errorMessage = "请填写店铺名称"
+      return
+    }
+    guard let la = Double(lat), let lo = Double(lng) else {
+      errorMessage = "请提供有效的地图坐标"
+      return
+    }
+    var payload: [String: JSONValue] = [
+      "name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)),
+      "address": .string(address.trimmingCharacters(in: .whitespacesAndNewlines)),
+      "location_note": .string(locationNote.trimmingCharacters(in: .whitespacesAndNewlines)),
+      "dianping_url": .string(dianpingUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+      "type": .string(resolvedType),
+      "lat": .number(la),
+      "lng": .number(lo),
+      "source": .string(mode == "search" && selectedPoi != nil ? "amap_pick" : "manual"),
+    ]
+    if mode == "search", let poi = selectedPoi, !poi["amap_poi_id"].string.isEmpty {
+      payload["amap_poi_id"] = .string(poi["amap_poi_id"].string)
+    }
+    if let cd = Double(campusDist) { payload["campus_distance_m"] = .number(cd) }
+    if let cw = Double(campusWalk) { payload["campus_walk_min"] = .number(cw) }
+    if !metroStation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      payload["metro_station"] = .string(metroStation.trimmingCharacters(in: .whitespacesAndNewlines))
+      payload["metro_exit"] = .string(metroExit.trimmingCharacters(in: .whitespacesAndNewlines))
+      if let md = Double(metroDist) { payload["metro_distance_m"] = .number(md) }
+      if let mw = Double(metroWalk) { payload["metro_walk_min"] = .number(mw) }
+    }
+    if withReview {
+      var rev: [String: JSONValue] = [
+        "rating": .number(Double(reviewRating)),
+        "content": .string(reviewContent.trimmingCharacters(in: .whitespacesAndNewlines)),
+      ]
+      if let g = Double(reviewGuests), g > 0 { rev["guests"] = .number(g) }
+      if let tp = Double(reviewTotal), tp >= 0 { rev["total_price"] = .number(tp) }
+      payload["initial_review"] = .object(rev)
+    }
+    saving = true
+    errorMessage = ""
+    defer { saving = false }
+    do {
+      _ = try await app.api.request("/api/shops", method: "POST", body: .object(payload))
+      app.notice = withReview ? "店铺推荐与首条评价已提交审核" : "店铺推荐已提交审核，通过后收录"
+      dismiss()
+    } catch {
+      errorMessage = error.localizedDescription
     }
   }
 }

@@ -271,6 +271,12 @@ function recordEvent(
     hour,
     createdAt,
   );
+  if (userId) {
+    query(
+      db,
+      'UPDATE users SET last_visit_at = CASE WHEN last_visit_at IS NULL OR last_visit_at < ? THEN ? ELSE last_visit_at END WHERE id = ?',
+    ).run(createdAt, createdAt, userId);
+  }
   return true;
 }
 

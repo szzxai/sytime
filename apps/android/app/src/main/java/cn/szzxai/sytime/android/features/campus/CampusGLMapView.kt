@@ -36,7 +36,36 @@ data class ProjectedPlaceLabel(
             abs(centerY - other.centerY) < (heightPx + other.heightPx) / 2
 }
 
+data class ProjectedIndoorLabel(
+    val id: String,
+    val text: String,
+    val centerX: Float,
+    val centerY: Float,
+    val widthPx: Float,
+    val heightPx: Float,
+    val isCorridor: Boolean,
+)
+
 enum class CampusLabelChange { CONTENT, PROJECTION, STYLE }
+
+data class ExteriorWallSegment(
+    val ax: Float,
+    val az: Float,
+    val bx: Float,
+    val bz: Float,
+    val nx: Float,
+    val nz: Float,
+    val baseY: Float,
+    val fullHeight: Float,
+    val cutHeight: Float,
+    val thickness: Float,
+)
+
+class CompiledIndoorFloor(
+    val staticVerts: FloatArray,
+    val roomHighlightVerts: Map<String, FloatArray>,
+    val exteriorSegments: List<ExteriorWallSegment>,
+)
 
 /**
  * Packed GPU-ready geometry built offline on a background thread from CampusScene.json.
@@ -45,12 +74,26 @@ class CompiledCampusScene(
     val overviewFlat: FloatArray,
     val overviewBuildings3D: FloatArray,
     val overviewBuildings2D: FloatArray,
+    val indoorBuildingBlocks3D: Map<String, FloatArray>,
+    val indoorBuildingBlocks2D: Map<String, FloatArray>,
     val experimentalAll: FloatArray,
     val placeHighlightOverview3D: Map<String, FloatArray>,
     val placeHighlightOverview2D: Map<String, FloatArray>,
     val placeHighlightExperimental: Map<String, FloatArray>,
     val placePolygons: List<Pair<String, List<List<CampusGeometry.Vec2>>>>,
+    val indoors: Map<String, CampusSceneData.IndoorPlan>,
 ) {
+    private val indoorCache = HashMap<String, CompiledIndoorFloor>()
+
+    fun compiledIndoorFloor(placeId: String, level: Int, is2D: Boolean): CompiledIndoorFloor? {
+        val plan = indoors[placeId] ?: return null
+        val floor = plan.floors.firstOrNull { it.level == level } ?: plan.lowestFloor ?: return null
+        val key = "$placeId:${floor.level}:$is2D"
+        return synchronized(indoorCache) {
+            indoorCache.getOrPut(key) { buildIndoorFloor(plan, floor, is2D) }
+        }
+    }
+
     companion object {
         // Vertex layout: pos(3) + normal(3) + lightColor(3) + darkColor(3) + lit(1) = 13 floats
         const val STRIDE_FLOATS = 13
@@ -59,7 +102,10 @@ class CompiledCampusScene(
             val overviewFlatBuf = FloatArrayBuilder()
             val overviewBld3DBuf = FloatArrayBuilder()
             val overviewBld2DBuf = FloatArrayBuilder()
+            val indoorBlock3DBufs = mutableMapOf<String, FloatArrayBuilder>()
+            val indoorBlock2DBufs = mutableMapOf<String, FloatArrayBuilder>()
             val expBuf = FloatArrayBuilder()
+            val indoorIds = data.indoors.keys
 
             val highlightOv3D = mutableMapOf<String, FloatArrayBuilder>()
             val highlightOv2D = mutableMapOf<String, FloatArrayBuilder>()
@@ -79,8 +125,18 @@ class CompiledCampusScene(
                 if (shape.building) {
                     val h = shape.height.toFloat()
                     val base = shape.base.toFloat()
-                    emitPolygonShape(overviewBld3DBuf, cleanedRings, base, h, rgb, darkRgb, lit = true)
-                    emitPolygonShape(overviewBld2DBuf, cleanedRings, 1f, 0f, rgb, darkRgb, lit = false)
+                    val target3D = if (shape.place != null && shape.place in indoorIds) {
+                        indoorBlock3DBufs.getOrPut(shape.place) { FloatArrayBuilder() }
+                    } else {
+                        overviewBld3DBuf
+                    }
+                    val target2D = if (shape.place != null && shape.place in indoorIds) {
+                        indoorBlock2DBufs.getOrPut(shape.place) { FloatArrayBuilder() }
+                    } else {
+                        overviewBld2DBuf
+                    }
+                    emitPolygonShape(target3D, cleanedRings, base, h, rgb, darkRgb, lit = true)
+                    emitPolygonShape(target2D, cleanedRings, 1f, 0f, rgb, darkRgb, lit = false)
                     shape.place?.let { pid ->
                         emitPolygonShape(highlightOv3D.getOrPut(pid) { FloatArrayBuilder() }, cleanedRings, base, h, rgb, darkRgb, lit = true)
                         emitPolygonShape(highlightOv2D.getOrPut(pid) { FloatArrayBuilder() }, cleanedRings, 1f, 0f, rgb, darkRgb, lit = false)
@@ -164,12 +220,179 @@ class CompiledCampusScene(
                 overviewFlat = overviewFlatBuf.toArray(),
                 overviewBuildings3D = overviewBld3DBuf.toArray(),
                 overviewBuildings2D = overviewBld2DBuf.toArray(),
+                indoorBuildingBlocks3D = indoorBlock3DBufs.mapValues { it.value.toArray() },
+                indoorBuildingBlocks2D = indoorBlock2DBufs.mapValues { it.value.toArray() },
                 experimentalAll = expBuf.toArray(),
                 placeHighlightOverview3D = highlightOv3D.mapValues { it.value.toArray() },
                 placeHighlightOverview2D = highlightOv2D.mapValues { it.value.toArray() },
                 placeHighlightExperimental = highlightExp.mapValues { it.value.toArray() },
                 placePolygons = hitPolygons,
+                indoors = data.indoors,
             )
+        }
+
+        private fun buildIndoorFloor(
+            plan: CampusSceneData.IndoorPlan,
+            floor: CampusSceneData.IndoorPlan.Floor,
+            is2D: Boolean,
+        ): CompiledIndoorFloor {
+            val out = FloatArrayBuilder(4096)
+            val roomHighlights = HashMap<String, FloatArray>()
+            val exteriorSegs = mutableListOf<ExteriorWallSegment>()
+            val outline = CampusGeometry.cleanRing(floor.outline)
+            if (outline.size < 3) return CompiledIndoorFloor(FloatArray(0), emptyMap(), emptyList())
+
+            val baseY = if (is2D) 1.0f else max(0, floor.level - 1) * plan.floorHeight.toFloat()
+
+            // 1. Lower storeys plinth in 2.5D
+            if (!is2D && floor.level > 1) {
+                val storeyH = plan.floorHeight.toFloat()
+                for (s in 0 until floor.level - 1) {
+                    val lowerY = s * storeyH
+                    val bodyH = max(0.2f, storeyH - 0.35f)
+                    emitPolygonShape(
+                        out, listOf(outline), lowerY, bodyH,
+                        CampusIndoorPalette.shellLight, CampusIndoorPalette.shellDark, lit = true,
+                    )
+                    emitPolygonShape(
+                        out, listOf(outline), lowerY + bodyH, 0.35f,
+                        CampusIndoorPalette.wallLight, CampusIndoorPalette.wallDark, lit = true,
+                    )
+                }
+            }
+
+            // 2. Floor deck
+            emitPolygonShape(
+                out, listOf(outline), baseY, 0.08f,
+                CampusIndoorPalette.deckLight, CampusIndoorPalette.deckDark, lit = false,
+            )
+
+            // 3. Corridors
+            for (corridor in floor.corridors) {
+                val ring = CampusGeometry.cleanRing(corridor.ring)
+                if (ring.size < 3) continue
+                emitPolygonShape(
+                    out, listOf(ring), baseY + 0.14f, 0f,
+                    CampusIndoorPalette.corridorLight, CampusIndoorPalette.corridorDark, lit = false,
+                )
+            }
+
+            // 4. Rooms + interior partition walls
+            val wallH = plan.wallHeight.toFloat()
+            val wallThick = if (is2D) 0.32f else 0.40f
+            for ((idx, space) in floor.spaces.withIndex()) {
+                val ring = CampusGeometry.cleanRing(space.ring)
+                if (ring.size < 3) continue
+                val roomY = baseY + 0.22f + idx * 0.002f
+                emitPolygonShape(
+                    out, listOf(ring), roomY, 0f,
+                    CampusIndoorPalette.roomLight(space.category),
+                    CampusIndoorPalette.roomDark(space.category),
+                    lit = false,
+                )
+                val hl = FloatArrayBuilder(128)
+                emitPolygonShape(
+                    hl, listOf(ring), roomY + 0.06f, 0f,
+                    CampusIndoorPalette.highlightLight, CampusIndoorPalette.highlightDark, lit = false,
+                )
+                roomHighlights[space.id] = hl.toArray()
+
+                if (is2D) {
+                    val closed = ring + ring.first()
+                    emitLineShape(
+                        out, listOf(closed), wallThick, baseY + 0.32f,
+                        CampusIndoorPalette.wallLight, CampusIndoorPalette.wallDark,
+                    )
+                } else {
+                    for (i in ring.indices) {
+                        val a = ring[i]
+                        val b = ring[(i + 1) % ring.size]
+                        emitWallPrism(
+                            out, a.x, a.y, b.x, b.y, baseY + 0.20f, wallH, wallThick,
+                            CampusIndoorPalette.wallLight, CampusIndoorPalette.wallDark,
+                            CampusIndoorPalette.wallCapLight, CampusIndoorPalette.wallCapDark,
+                        )
+                    }
+                }
+            }
+
+            // 5. Exterior outline (2D crisp border) or dynamic cutaway segments (2.5D)
+            if (is2D) {
+                val closed = outline + outline.first()
+                emitLineShape(
+                    out, listOf(closed), 0.58f, baseY + 0.38f,
+                    CampusIndoorPalette.frameLight, CampusIndoorPalette.frameDark,
+                )
+            } else {
+                val winding = if (CampusGeometry.signedArea(outline) >= 0f) 1f else -1f
+                val fullH = plan.shellHeight.toFloat()
+                val cutH = plan.shellCutHeight.toFloat()
+                for (i in outline.indices) {
+                    val a = outline[i]
+                    val b = outline[(i + 1) % outline.size]
+                    val dx = b.x - a.x
+                    val dz = b.y - a.y
+                    val len = hypot(dx.toDouble(), dz.toDouble()).toFloat()
+                    if (len < 0.1f) continue
+                    val nx = winding * dz / len
+                    val nz = -winding * dx / len
+                    exteriorSegs.add(
+                        ExteriorWallSegment(a.x, a.y, b.x, b.y, nx, nz, baseY, fullH, cutH, 0.78f),
+                    )
+                }
+            }
+
+            return CompiledIndoorFloor(out.toArray(), roomHighlights, exteriorSegs)
+        }
+
+        internal fun emitWallPrism(
+            out: FloatArrayBuilder,
+            ax: Float,
+            az: Float,
+            bx: Float,
+            bz: Float,
+            baseY: Float,
+            height: Float,
+            thickness: Float,
+            sideLight: FloatArray,
+            sideDark: FloatArray,
+            capLight: FloatArray,
+            capDark: FloatArray,
+        ) {
+            val dx = bx - ax
+            val dz = bz - az
+            val len = hypot(dx.toDouble(), dz.toDouble()).toFloat()
+            if (len < 1e-4f || height <= 0.01f) return
+            val ux = dx / len
+            val uz = dz / len
+            val px = -uz * (thickness * 0.5f)
+            val pz = ux * (thickness * 0.5f)
+            val topY = baseY + height
+            val x0 = ax - px; val z0 = az - pz
+            val x1 = bx - px; val z1 = bz - pz
+            val x2 = bx + px; val z2 = bz + pz
+            val x3 = ax + px; val z3 = az + pz
+
+            // Top cap (unlit for crisp architectural cap look)
+            out.addVertex(x0, topY, z0, 0f, 1f, 0f, capLight, capDark, 0f)
+            out.addVertex(x1, topY, z1, 0f, 1f, 0f, capLight, capDark, 0f)
+            out.addVertex(x2, topY, z2, 0f, 1f, 0f, capLight, capDark, 0f)
+            out.addVertex(x0, topY, z0, 0f, 1f, 0f, capLight, capDark, 0f)
+            out.addVertex(x2, topY, z2, 0f, 1f, 0f, capLight, capDark, 0f)
+            out.addVertex(x3, topY, z3, 0f, 1f, 0f, capLight, capDark, 0f)
+
+            fun quad(px0: Float, pz0: Float, px1: Float, pz1: Float, nx: Float, nz: Float) {
+                out.addVertex(px0, baseY, pz0, nx, 0f, nz, sideLight, sideDark, 1f)
+                out.addVertex(px1, baseY, pz1, nx, 0f, nz, sideLight, sideDark, 1f)
+                out.addVertex(px1, topY, pz1, nx, 0f, nz, sideLight, sideDark, 1f)
+                out.addVertex(px0, baseY, pz0, nx, 0f, nz, sideLight, sideDark, 1f)
+                out.addVertex(px1, topY, pz1, nx, 0f, nz, sideLight, sideDark, 1f)
+                out.addVertex(px0, topY, pz0, nx, 0f, nz, sideLight, sideDark, 1f)
+            }
+            quad(x0, z0, x1, z1, -uz, ux)
+            quad(x2, z2, x3, z3, uz, -ux)
+            quad(x1, z1, x2, z2, ux, uz)
+            quad(x3, z3, x0, z0, -ux, -uz)
         }
 
         private fun emitPolygonShape(
@@ -253,7 +476,7 @@ class CompiledCampusScene(
     }
 }
 
-private class FloatArrayBuilder(initialCapacity: Int = 1024) {
+internal class FloatArrayBuilder(initialCapacity: Int = 1024) {
     private var data = FloatArray(initialCapacity)
     private var size = 0
 
@@ -300,6 +523,12 @@ class CampusGLRenderer : GLSurfaceView.Renderer {
 
     @Volatile
     var selectedPlaceId: String? = null
+
+    @Volatile
+    var indoorFloorLevel: Int? = null
+
+    @Volatile
+    var selectedRoomId: String? = null
 
     @Volatile
     var darkMode: Boolean = false
@@ -402,22 +631,65 @@ class CampusGLRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform1f(uDarkMode, if (isDark) 1f else 0f)
         GLES20.glUniform3f(uEmission, 0f, 0f, 0f)
 
+        val sel = selectedPlaceId
+        val activeIndoorId = if (activeMode != CampusMapMode.EXPERIMENTAL && sel != null && sel in scene.indoors) sel else null
+
         when (activeMode) {
             CampusMapMode.OVERVIEW -> {
                 drawVbo(vboOverviewFlat, countOverviewFlat)
                 drawVbo(vboOverviewBld3D, countOverviewBld3D)
+                for ((pid, verts) in scene.indoorBuildingBlocks3D) {
+                    if (pid != activeIndoorId) drawClientArray(verts)
+                }
             }
             CampusMapMode.FLAT -> {
                 drawVbo(vboOverviewFlat, countOverviewFlat)
                 drawVbo(vboOverviewBld2D, countOverviewBld2D)
+                for ((pid, verts) in scene.indoorBuildingBlocks2D) {
+                    if (pid != activeIndoorId) drawClientArray(verts)
+                }
             }
             CampusMapMode.EXPERIMENTAL -> {
                 drawVbo(vboExperimental, countExperimental)
             }
         }
 
-        val sel = selectedPlaceId
-        if (!sel.isNullOrEmpty()) {
+        if (activeIndoorId != null) {
+            val plan = scene.indoors[activeIndoorId]
+            val level = indoorFloorLevel ?: plan?.lowestFloor?.level
+            val compiledFloor = if (level != null) {
+                scene.compiledIndoorFloor(activeIndoorId, level, is2D = activeMode == CampusMapMode.FLAT)
+            } else {
+                null
+            }
+            if (compiledFloor != null) {
+                drawClientArray(compiledFloor.staticVerts)
+                val roomId = selectedRoomId
+                if (!roomId.isNullOrEmpty()) {
+                    compiledFloor.roomHighlightVerts[roomId]?.let { drawClientArray(it) }
+                }
+                if (activeMode == CampusMapMode.OVERVIEW && compiledFloor.exteriorSegments.isNotEmpty()) {
+                    val bearingRad = cam.bearing * PI / 180.0
+                    val camDirX = (-sin(bearingRad)).toFloat()
+                    val camDirZ = cos(bearingRad).toFloat()
+                    val wallBuf = FloatArrayBuilder(compiledFloor.exteriorSegments.size * 30 * CompiledCampusScene.STRIDE_FLOATS)
+                    for (seg in compiledFloor.exteriorSegments) {
+                        val d = seg.nx * camDirX + seg.nz * camDirZ
+                        val t = ((d + 0.08f) / 0.30f).coerceIn(0f, 1f)
+                        val cut = t * t * (3f - 2f * t)
+                        val h = seg.fullHeight + (seg.cutHeight - seg.fullHeight) * cut
+                        val capLight = if (cut > 0.45f) CampusIndoorPalette.sectionLight else CampusIndoorPalette.shellCapLight
+                        val capDark = if (cut > 0.45f) CampusIndoorPalette.sectionDark else CampusIndoorPalette.shellCapDark
+                        CompiledCampusScene.emitWallPrism(
+                            wallBuf, seg.ax, seg.az, seg.bx, seg.bz, seg.baseY, h, seg.thickness,
+                            CampusIndoorPalette.shellLight, CampusIndoorPalette.shellDark,
+                            capLight, capDark,
+                        )
+                    }
+                    drawClientArray(wallBuf.toArray())
+                }
+            }
+        } else if (!sel.isNullOrEmpty()) {
             val highlightVerts = when (activeMode) {
                 CampusMapMode.OVERVIEW -> scene.placeHighlightOverview3D[sel]
                 CampusMapMode.FLAT -> scene.placeHighlightOverview2D[sel]
@@ -560,13 +832,17 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
 
     var reduceMotion: Boolean = false
     var onSelectPlace: ((CampusPlace) -> Unit)? = null
+    var onSelectRoom: ((CampusSceneData.IndoorPlan.Space?) -> Unit)? = null
     var onLabelsUpdated: ((List<ProjectedPlaceLabel>, CampusLabelChange) -> Unit)? = null
+    var onIndoorLabelsUpdated: ((List<ProjectedIndoorLabel>) -> Unit)? = null
     var isLabelInteractive: (String) -> Boolean = { true }
     var onCameraSummary: ((String) -> Unit)? = null
 
     private var places: List<CampusPlace> = emptyList()
     private var compiled: CompiledCampusScene? = null
     private var selectedId: String? = null
+    private var indoorFloorLevel: Int? = null
+    private var selectedRoomId: String? = null
     private var mode: CampusMapMode = CampusMapMode.OVERVIEW
     private var darkMode: Boolean = false
     private var camera = CampusCamera()
@@ -667,11 +943,24 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         applyCamera()
     }
 
+    private fun activeIndoorPlan(): CampusSceneData.IndoorPlan? {
+        if (mode == CampusMapMode.EXPERIMENTAL) return null
+        val id = selectedId ?: return null
+        return compiled?.indoors?.get(id)
+    }
+
+    private fun activeIndoorFloor(): CampusSceneData.IndoorPlan.Floor? {
+        val plan = activeIndoorPlan() ?: return null
+        return plan.floors.firstOrNull { it.level == indoorFloorLevel } ?: plan.lowestFloor
+    }
+
     fun configure(
         places: List<CampusPlace>,
         selectedId: String?,
         mode: CampusMapMode,
         darkMode: Boolean = false,
+        indoorFloorLevel: Int? = null,
+        selectedRoomId: String? = null,
         resetCmd: Int,
         zoomCmd: Int,
         northCmd: Int,
@@ -683,6 +972,7 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
             renderer.darkMode = darkMode
             requestRender()
         }
+        val wasIndoor = activeIndoorPlan() != null
         val modeChanged = this.mode != mode
         if (modeChanged) {
             stopMotion()
@@ -692,11 +982,35 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         }
         renderer.mode = mode
 
-        if (this.selectedId != selectedId) {
+        val selectionChanged = this.selectedId != selectedId
+        if (selectionChanged) {
             this.selectedId = selectedId
             renderer.selectedPlaceId = selectedId
-            val targetPlace = places.firstOrNull { it.id == selectedId }
-            if (targetPlace != null) focusPlace(targetPlace)
+        }
+        val floorChanged = this.indoorFloorLevel != indoorFloorLevel
+        if (floorChanged) {
+            this.indoorFloorLevel = indoorFloorLevel
+            renderer.indoorFloorLevel = indoorFloorLevel
+        }
+        if (this.selectedRoomId != selectedRoomId) {
+            this.selectedRoomId = selectedRoomId
+            renderer.selectedRoomId = selectedRoomId
+        }
+
+        val nowIndoorPlan = activeIndoorPlan()
+        if (selectionChanged) {
+            if (nowIndoorPlan != null) {
+                focusIndoor(nowIndoorPlan)
+            } else {
+                val targetPlace = places.firstOrNull { it.id == selectedId }
+                if (targetPlace != null) {
+                    focusPlace(targetPlace)
+                } else if (wasIndoor && lastCommands[0] == resetCmd) {
+                    animateTo(camera.copy(pitch = mode.initialPitch), durationMs = 360L)
+                }
+            }
+        } else if (modeChanged && nowIndoorPlan != null) {
+            focusIndoor(nowIndoorPlan, durationMs = 450L)
         }
 
         if (lastCommands[0] != resetCmd) {
@@ -725,8 +1039,38 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         applyCamera()
     }
 
+    fun focusIndoor(plan: CampusSceneData.IndoorPlan, durationMs: Long = 650L) {
+        if (width <= 0 || height <= 0 || plan.center.size < 2 || plan.span.size < 2) return
+        val targetPitch = if (mode == CampusMapMode.FLAT) 0.0 else 45.0
+        val bearingRad = camera.bearing * PI / 180.0
+        val w = abs(cos(bearingRad)) * (plan.span[0] + 36.0) + abs(sin(bearingRad)) * (plan.span[1] + 36.0)
+        val h = abs(sin(bearingRad)) * (plan.span[0] + 36.0) + abs(cos(bearingRad)) * (plan.span[1] + 36.0)
+        val aspect = height.toDouble() / max(1, width).toDouble()
+        val rawScale = max(h * 0.62, w * aspect * 0.68)
+        val targetScale = rawScale.coerceIn(max(20.0, fitScale / 18.0), max(40.0, fitScale / 2.2))
+        var tx = plan.center[0] - 500.0
+        var tz = plan.center[1] - 770.0
+        val density = resources.displayMetrics.density
+        if (width / density < 760f) {
+            val cosPitch = max(0.45, cos(targetPitch * PI / 180.0))
+            val offset = targetScale * 0.16 / cosPitch
+            tx -= sin(bearingRad) * offset
+            tz += cos(bearingRad) * offset
+        }
+        isOverview = false
+        animateTo(
+            camera.copy(x = tx, z = tz, scale = targetScale, pitch = targetPitch),
+            durationMs = durationMs,
+        )
+    }
+
     fun focusPlace(place: CampusPlace) {
         if (width <= 0 || height <= 0) return
+        val plan = if (mode != CampusMapMode.EXPERIMENTAL) compiled?.indoors?.get(place.id) else null
+        if (plan != null) {
+            focusIndoor(plan)
+            return
+        }
         val bearingRad = camera.bearing * PI / 180.0
         val w = abs(cos(bearingRad)) * (place.size + 120.0) + abs(sin(bearingRad)) * ((place.height ?: 40.0) + 120.0)
         val h = abs(sin(bearingRad)) * (place.size + 120.0) + abs(cos(bearingRad)) * ((place.height ?: 40.0) + 120.0)
@@ -780,9 +1124,11 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         animateTo(camera.copy(pitch = nextPitch), durationMs = 400L)
     }
 
+    private fun minScaleDivisor(): Double = if (activeIndoorPlan() != null) 24.0 else 10.0
+
     private fun animateTo(target: CampusCamera, durationMs: Long = 650L) {
         stopMotion()
-        val constrained = target.constrained(mode, fitScale)
+        val constrained = target.constrained(mode, fitScale, minScaleDivisor())
         if (reduceMotion) {
             camera = constrained
             applyCamera()
@@ -813,10 +1159,11 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
 
     private fun applyCamera() {
         if (width <= 0 || height <= 0) return
-        camera = camera.constrained(mode, fitScale)
+        camera = camera.constrained(mode, fitScale, minScaleDivisor())
         renderer.camera = camera
         requestRender()
         updateProjectedLabels()
+        updateProjectedIndoorLabels()
         onCameraSummary?.invoke(
             "${mode.label}，方位 ${camera.compassBearing}°，俯仰 ${camera.pitch.toInt()}°",
         )
@@ -851,10 +1198,13 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         return sx to sy
     }
 
+    private fun screenToGround(sx: Float, sy: Float): Pair<Double, Double> =
+        screenToPlane(sx, sy, 0.0)
+
     /**
-     * Inverse raycast from screen pixel onto the ground plane (y = 0).
+     * Inverse raycast from screen pixel onto a horizontal plane at height [elevation].
      */
-    private fun screenToGround(sx: Float, sy: Float): Pair<Double, Double> {
+    private fun screenToPlane(sx: Float, sy: Float, elevation: Double): Pair<Double, Double> {
         val unitsPerPx = (2.0 * camera.scale) / max(1, height).toDouble()
         val vx = (sx - width * 0.5) * unitsPerPx
         val vy = (height * 0.5 - sy) * unitsPerPx
@@ -864,14 +1214,11 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         val a = -(90.0 - camera.pitch) * PI / 180.0
         val ca = cos(a)
         val sa = sin(a)
-        // Ray direction in Y-rotated space: (0, sa, -ca); Wait:
-        // RotateX(a) * (0,0,-1) = (0, sin(a), -cos(a))
-        // RotateX(a) * (vx, vy, 4000) = (vx, vy*ca - 4000*sa, vy*sa + 4000*ca)
         val oy = vy * ca - 4000.0 * sa
         val oz = vy * sa + 4000.0 * ca
         val dy = sa
         val dz = -ca
-        val t = if (abs(dy) > 1e-5) -oy / dy else 0.0
+        val t = if (abs(dy) > 1e-5) (elevation - oy) / dy else 0.0
         val x1 = vx
         val z1 = oz + dz * t
 
@@ -899,7 +1246,7 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         camera = camera.copy(
             scale = camera.scale / scaleFactor,
             bearing = camera.bearing + deltaBearing,
-        ).constrained(mode, fitScale)
+        ).constrained(mode, fitScale, minScaleDivisor())
         val (ax, az) = screenToGround(pivotX, pivotY)
         camera = camera.copy(x = camera.x + (bx - ax), z = camera.z + (bz - az))
         isOverview = false
@@ -913,6 +1260,7 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         val occupied = mutableListOf<RectF>()
         val shown = mutableListOf<ProjectedPlaceLabel>()
         val hitBoxes = mutableListOf<Pair<CampusPlace, RectF>>()
+        val hiddenIndoorId = activeIndoorPlan()?.placeId
 
         val sorted = places.sortedBy {
             when {
@@ -922,6 +1270,7 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
             }
         }
         for (place in sorted) {
+            if (place.id == hiddenIndoorId) continue
             val atGround = mode == CampusMapMode.FLAT || (mode == CampusMapMode.OVERVIEW && place.groundLabel)
             val yElev = if (atGround) 2.0 else 32.0
             val (px, py) = projectWorld(place.x - 500.0, yElev, place.y - 770.0)
@@ -946,6 +1295,63 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         lastLabelPlaces = places
         visibleLabels = hitBoxes
         onLabelsUpdated?.invoke(shown, change)
+    }
+
+    private fun updateProjectedIndoorLabels() {
+        val plan = activeIndoorPlan()
+        val floor = activeIndoorFloor()
+        if (plan == null || floor == null) {
+            onIndoorLabelsUpdated?.invoke(emptyList())
+            return
+        }
+        val density = resources.displayMetrics.density
+        val baseY = if (mode == CampusMapMode.FLAT) 1.5 else max(0, floor.level - 1) * plan.floorHeight + 0.9
+        val priorityOrder = listOf(
+            "classroom", "office", "meeting", "hall", "service",
+            "elevator", "stair", "restroom", "storage", "other",
+        )
+        val occupied = mutableListOf<RectF>()
+        val shown = mutableListOf<ProjectedIndoorLabel>()
+        val labelH = 20f * density
+
+        val sortedSpaces = floor.spaces.sortedBy {
+            val idx = priorityOrder.indexOf(it.category)
+            if (idx == -1) priorityOrder.size else idx
+        }
+        for (space in sortedSpaces) {
+            if (space.anchor.size < 2) continue
+            val (px, py) = projectWorld(space.anchor[0] - 500.0, baseY, space.anchor[1] - 770.0)
+            if (px < 8f * density || px > width - 8f * density || py < 8f * density || py > height - 8f * density) continue
+            var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+            var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+            for (pt in space.ring) {
+                if (pt.size < 2) continue
+                val (sx, sy) = projectWorld(pt[0] - 500.0, baseY, pt[1] - 770.0)
+                if (sx < minX) minX = sx; if (sx > maxX) maxX = sx
+                if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
+            }
+            if ((maxX - minX) < 18f * density || (maxY - minY) < 12f * density) continue
+            val text = space.displayName
+            val estW = (text.length * 9.5f + 12f) * density
+            val rect = RectF(px - estW * 0.5f, py - labelH * 0.5f, px + estW * 0.5f, py + labelH * 0.5f)
+            val padded = RectF(rect.left - 3f * density, rect.top - 2f * density, rect.right + 3f * density, rect.bottom + 2f * density)
+            if (occupied.any { RectF.intersects(it, padded) }) continue
+            occupied.add(rect)
+            shown.add(ProjectedIndoorLabel("room:${space.id}", text, px, py, estW, labelH, isCorridor = false))
+        }
+        for (corridor in floor.corridors) {
+            if (corridor.anchor.size < 2) continue
+            val (px, py) = projectWorld(corridor.anchor[0] - 500.0, baseY, corridor.anchor[1] - 770.0)
+            if (px < 8f * density || px > width - 8f * density || py < 8f * density || py > height - 8f * density) continue
+            val text = corridor.name.removeSuffix("（走廊）")
+            val estW = (text.length * 8.5f + 10f) * density
+            val rect = RectF(px - estW * 0.5f, py - labelH * 0.45f, px + estW * 0.5f, py + labelH * 0.45f)
+            val padded = RectF(rect.left - 3f * density, rect.top - 2f * density, rect.right + 3f * density, rect.bottom + 2f * density)
+            if (occupied.any { RectF.intersects(it, padded) }) continue
+            occupied.add(rect)
+            shown.add(ProjectedIndoorLabel("corridor:${corridor.id}", text, px, py, estW, labelH * 0.9f, isCorridor = true))
+        }
+        onIndoorLabelsUpdated?.invoke(shown)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1112,6 +1518,26 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
     }
 
     private fun handleSingleTap(x: Float, y: Float) {
+        // 0. When viewing an indoor floor, check room hit-test on that floor plane first
+        val plan = activeIndoorPlan()
+        val floor = activeIndoorFloor()
+        if (plan != null && floor != null) {
+            val floorY = if (mode == CampusMapMode.FLAT) 1.0 else max(0, floor.level - 1) * plan.floorHeight
+            val (wx, wz) = screenToPlane(x, y, floorY)
+            val hitRoom = floor.spaces.firstOrNull { space ->
+                val ring = CampusGeometry.cleanRing(space.ring)
+                ring.size >= 3 && CampusGeometry.pointInPolygon(wx.toFloat(), wz.toFloat(), listOf(ring))
+            }
+            if (hitRoom != null) {
+                onSelectRoom?.invoke(hitRoom)
+                return
+            }
+            val outline = CampusGeometry.cleanRing(floor.outline)
+            if (outline.size >= 3 && CampusGeometry.pointInPolygon(wx.toFloat(), wz.toFloat(), listOf(outline))) {
+                onSelectRoom?.invoke(null)
+                return
+            }
+        }
         // 1. Check visible place labels first
         val labelHit = visibleLabels.firstOrNull { (place, rect) ->
             rect.contains(x, y) && isLabelInteractive(place.id)
@@ -1127,7 +1553,7 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
             val hitPlaceId = scene.placePolygons.firstOrNull { (_, rings) ->
                 CampusGeometry.pointInPolygon(wx.toFloat(), wz.toFloat(), rings)
             }?.first
-            if (hitPlaceId != null) {
+            if (hitPlaceId != null && hitPlaceId != plan?.placeId) {
                 places.firstOrNull { it.id == hitPlaceId }?.let {
                     onSelectPlace?.invoke(it)
                     return
@@ -1136,11 +1562,13 @@ class CampusGLMapView(context: Context) : GLSurfaceView(context) {
         }
         // 3. Nearest place within generous touch radius in world units
         val unitsRadius = max(34.0, (camera.scale / max(1, height).toDouble()) * 72.0)
-        val nearest = places.minByOrNull { place ->
+        val nearest = places.filter { it.id != plan?.placeId }.minByOrNull { place ->
             hypot((place.x - 500.0) - wx, (place.y - 770.0) - wz)
         }
         if (nearest != null && hypot((nearest.x - 500.0) - wx, (nearest.y - 770.0) - wz) <= unitsRadius) {
             onSelectPlace?.invoke(nearest)
+        } else if (plan != null) {
+            onSelectRoom?.invoke(null)
         }
     }
 }

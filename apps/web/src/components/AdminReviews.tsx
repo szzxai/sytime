@@ -102,13 +102,30 @@ function buildConfirmLines(request: Submission): { label: string; value: string 
       });
       return lines;
     }
-    case 'shop':
+    case 'shop': {
+      const ir =
+        p.initial_review && typeof p.initial_review === 'object'
+          ? (p.initial_review as Record<string, unknown>)
+          : null;
       return [
         { label: '店铺名称', value: String(p.name || '') },
+        {
+          label: '来源方式',
+          value: p.source === 'amap_pick' || p.amap_poi_id ? '高德选店' : '手动录入',
+        },
         { label: '店铺类型', value: String(p.type || '') },
         { label: '地址', value: String(p.address || '') },
         ...(p.location_note ? [{ label: '位置说明', value: String(p.location_note) }] : []),
+        ...(ir
+          ? [
+              {
+                label: '附带首评',
+                value: `${ir.rating ?? '-'}★ ${String(ir.content || '').trim() || '（仅评分）'}`,
+              },
+            ]
+          : []),
       ];
+    }
     case 'appeal':
       return [
         ...(ctx.ban_reason ? [{ label: '原封禁原因', value: ctx.ban_reason }] : []),
@@ -531,7 +548,11 @@ export function AdminReviews() {
                   <div className="review-item__meta">
                     <span className="review-item__person">
                       <Avatar user={applicantOf(r)} size="xs" />
-                      <PersonLink id={r.user_id} username={r.username} className="review-item__name">
+                      <PersonLink
+                        id={r.user_id}
+                        username={r.username}
+                        className="review-item__name"
+                      >
                         {applicantName}
                         {applicantNick && <span className="user-name__nick"> {applicantNick}</span>}
                       </PersonLink>
@@ -564,8 +585,7 @@ export function AdminReviews() {
                               <PersonLink id={r.reviewer_id} username={r.reviewer_username}>
                                 {reviewerName}
                               </PersonLink>
-                              （
-                              {formatTime(r.reviewed_at)}）
+                              （{formatTime(r.reviewed_at)}）
                             </>
                           )}
                         </span>
@@ -922,7 +942,10 @@ export function AdminReviews() {
                             ) : (
                               <div className="review-outcome__person">
                                 <Avatar user={reviewerOf(request)} size="xs" />
-                                <PersonLink id={request.reviewer_id} username={request.reviewer_username}>
+                                <PersonLink
+                                  id={request.reviewer_id}
+                                  username={request.reviewer_username}
+                                >
                                   <strong>{userPrimaryName(reviewerOf(request))}</strong>
                                 </PersonLink>
                                 <span className="review-item__handle">

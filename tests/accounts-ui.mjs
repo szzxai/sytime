@@ -87,10 +87,10 @@ try {
       await page.waitForTimeout(100);
       if (panel === '用户管理') {
         await page.getByRole('columnheader', { name: '首次登录', exact: true }).waitFor();
-        await page.getByRole('columnheader', { name: '最后登录', exact: true }).waitFor();
+        await page.getByRole('columnheader', { name: '最后访问', exact: true }).waitFor();
         f.check(
           (await page.locator('.admin-table tbody .admin-time').count()) >= 2,
-          'users table displays formatted first and last login timestamps',
+          'users table displays formatted first login and last visit timestamps',
         );
       }
       if (panel === '统计分析') {

@@ -176,3 +176,40 @@ private fun CampusLabel(
         )
     }
 }
+
+@Composable
+internal fun CampusIndoorLabels(
+    labels: List<ProjectedIndoorLabel>,
+    dark: Boolean,
+) {
+    if (labels.isEmpty()) return
+    val background = if (dark) Color(0xD8202B24) else Color(0xDCFFFDF4)
+    val textColor = if (dark) Color(0xFFF1F2E6) else Color(0xFF29362E)
+    Box(Modifier.fillMaxSize()) {
+        labels.forEach { label ->
+            key(label.id) {
+                Surface(
+                    color = if (label.isCorridor) background.copy(alpha = 0.72f) else background,
+                    contentColor = if (label.isCorridor) textColor.copy(alpha = 0.78f) else textColor,
+                    shape = RoundedCornerShape(5.dp),
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (label.centerX - label.widthPx * 0.5f).roundToInt(),
+                                (label.centerY - label.heightPx * 0.5f).roundToInt(),
+                            )
+                        }
+                        .clearAndSetSemantics { hideFromAccessibility() },
+                ) {
+                    Text(
+                        text = label.text,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (label.isCorridor) FontWeight.Normal else FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+    }
+}

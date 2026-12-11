@@ -34,8 +34,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
@@ -87,6 +89,7 @@ import cn.szzxai.sytime.android.features.home.HomeScreen
 import cn.szzxai.sytime.android.features.shops.ShopDetailScreen
 import cn.szzxai.sytime.android.features.shops.ShopRecommendScreen
 import cn.szzxai.sytime.android.features.shops.ShopsScreen
+import cn.szzxai.sytime.android.features.update.AppUpdateDialog
 import cn.szzxai.sytime.android.features.wiki.WikiEditorScreen
 import cn.szzxai.sytime.android.features.wiki.WikiEntryManagementScreen
 import cn.szzxai.sytime.android.features.wiki.WikiEntryScreen
@@ -175,6 +178,23 @@ fun SytimeRootApp(app: AppState) {
         app.notices.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    LaunchedEffect(Unit) {
+        app.updates.backgroundReadyEvents.collect { release ->
+            val result = snackbarHostState.showSnackbar(
+                message = "新版本 ${release.displayVersion} 已下载完成",
+                actionLabel = "立即安装",
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                app.updates.openDialogIfActive()
+            }
+        }
+    }
+
+    LaunchedEffect(app.origin) {
+        app.updates.checkOnLaunchIfEnabled()
     }
 
     LaunchedEffect(Unit) {
@@ -287,6 +307,7 @@ fun SytimeRootApp(app: AppState) {
     if (app.showConnection) {
         ConnectionDialog(app = app, onDismiss = { app.showConnection = false })
     }
+    AppUpdateDialog(app = app)
 }
 
 @Composable

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.Button
@@ -728,7 +730,10 @@ fun AboutScreen(
                             Icon(Icons.Rounded.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Text("学生共建，持续维护 · GNU AGPL v3.0", style = MaterialTheme.typography.bodyMedium)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             FilledTonalButton(
                                 onClick = { app.openExternalUrl(context, "https://github.com/szzxai/sytime") },
                             ) {
@@ -742,6 +747,27 @@ fun AboutScreen(
                                 Icon(Icons.Rounded.Feedback, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("提交建议")
+                            }
+                            val updates = app.updates
+                            val updateLabel = when {
+                                updates.isChecking -> "检查中…"
+                                updates.isDownloadInProgress -> "查看更新进度"
+                                updates.latestRelease != null -> "更新至 ${updates.latestRelease!!.displayVersion}"
+                                else -> "检查更新"
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    if (updates.isDownloadInProgress || updates.latestRelease != null) {
+                                        updates.openDialogIfActive()
+                                    } else {
+                                        updates.checkForUpdates(manual = true)
+                                    }
+                                },
+                                enabled = !updates.isChecking,
+                            ) {
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(updateLabel)
                             }
                         }
                         Text(
