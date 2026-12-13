@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -114,7 +115,9 @@ fun InboxScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var generation by remember { mutableIntStateOf(0) }
+    var topRequest by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     fun load(reset: Boolean) {
         if (loading && !reset) return
@@ -129,8 +132,9 @@ fun InboxScreen(
             try {
                 val res = app.api.request(SytimeApiClient.path("/api/messages", query))
                 if (current != generation) return@launch
-                val next = res["messages"].array
-                rows = if (reset) next else rows + next.filter { n -> rows.none { it.id == n.id } }
+                val next = newestFirst(res["messages"].array)
+                rows = if (reset) next else mergeMessages(rows, next)
+                if (reset) topRequest++
                 hasMore = res["has_more"].flag
                 app.unreadCount = res["counts"]["all"].int
             } catch (e: CancellationException) {
@@ -144,10 +148,22 @@ fun InboxScreen(
     }
 
     fun markRead(id: Int?) {
+        val target = if (id == null) null else rows.firstOrNull { it["id"].int == id }
+        val wasUnread = if (id == null) rows.any { !it["read"].flag } else target?.let { !it["read"].flag } == true
         scope.launch {
             try {
                 app.api.request(if (id != null) "/api/messages/$id/read" else "/api/messages/read-all", method = "PUT")
-                load(reset = true)
+                // 只改受影响的行，不重载列表，滚动位置保持不变
+                rows = when {
+                    filter == "unread" && id == null -> {
+                        hasMore = false
+                        emptyList<JsonValue>()
+                    }
+                    filter == "unread" -> rows.filterNot { it["id"].int == id }
+                    id == null -> rows.map { withReadFlag(it) }
+                    else -> rows.map { row -> if (row["id"].int == id) withReadFlag(row) else row }
+                }
+                app.unreadCount = if (id == null) 0 else (app.unreadCount - if (wasUnread) 1 else 0).coerceAtLeast(0)
                 app.refreshAccount()
             } catch (e: Exception) {
                 app.postNotice(e.message ?: "标记已读失败")
@@ -156,6 +172,11 @@ fun InboxScreen(
     }
 
     LaunchedEffect(app.sessionRevision, filter) { load(reset = true) }
+
+    // 每次拿到最新一页（进入、切换筛选、下拉刷新）都把列表固定在顶部，避免停在底部旧消息处
+    LaunchedEffect(topRequest) {
+        if (topRequest > 0) listState.scrollToItem(0)
+    }
 
     Scaffold(
         topBar = {
@@ -197,6 +218,7 @@ fun InboxScreen(
                 modifier = Modifier.weight(1f),
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
